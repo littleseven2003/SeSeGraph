@@ -72,11 +72,21 @@ test('详情页是 1240 版心的非对称双栏，含进度与危险区', () =>
   assert.ok(view.includes('serverVersions'), '版本化服务端地址回退')
   assert.ok(view.includes('loadThumbWithTimeouts') && view.includes('MEDIA_FETCH_TIMEOUT_MS'), '取流与解码带时限')
   // 取流、解码、回存三段都有硬时限；回存成功才登记服务端地址，重试有上限。
-  assert.ok(view.includes('THUMB_SAVE_TIMEOUT_MS') && view.includes('withTimeout(uploadThumb'), '回存带截止时间')
+  assert.ok(view.includes('THUMB_SAVE_TIMEOUT_MS') && view.includes('uploadThumb(pinnedPostId, order, version, thumb, saveCtrl.signal)'), '回存带截止时间且可取消实际 PUT')
   assert.ok(view.includes('withTimeout(renderThumb'), '解码卡住也能到点让出队列')
-  assert.ok(view.includes('maxAttempts: 2'), '失败重试有上限，不被 404 兜底反复拉原件')
-  const saveBlock = view.slice(view.indexOf('await withTimeout(uploadThumb'), view.indexOf('return thumb', view.indexOf('await withTimeout(uploadThumb')))
+  assert.ok(view.includes('maxAttempts: 2'), '队列下载/解码失败重试有上限')
+  // 超时/切帖通过 AbortController 取消实际 PUT 并释放连接。
+  assert.ok(view.includes('const saveCtrl = new AbortController()'), '回存用独立 AbortController')
+  assert.ok(view.includes("signal.addEventListener('abort', abortOnQueue"), '切帖取消在途 PUT')
+  const saveBlock = view.slice(view.indexOf('uploadThumb(pinnedPostId, order, version, thumb, saveCtrl.signal)'), view.indexOf('return thumb', view.indexOf('uploadThumb(pinnedPostId, order, version, thumb, saveCtrl.signal)')))
+  assert.ok(saveBlock.indexOf('saveCtrl.abort()') > 0, '超时或失败时中止实际 PUT')
   assert.ok(saveBlock.indexOf('serverVersions.value = new Map(serverVersions.value).set') > 0, '回存成功后才登记服务端地址')
+  assert.ok(saveBlock.indexOf('saveTracker.clear(') > 0, '回存成功清零失败计数')
+  assert.ok(saveBlock.indexOf('saveTracker.recordFailure(') > 0, '回存失败按图集+版本计数')
+  // 404 清登记并标记失效地址，失败达上限不再回源。
+  assert.ok(view.includes('saveTracker.gaveUp(') && view.includes('markThumbBroken(order)'), '失效地址清登记并按持久计数止损')
+  assert.ok(view.includes('brokenThumbs'), '失效地址不再回退到 404 地址')
+  assert.ok(view.includes("import { ThumbSaveTracker } from '../utils/thumb-retry.ts'"), '失败计数持久化模块')
   // 长说明强制断行且默认全文展示。
   assert.ok(view.includes('[overflow-wrap:anywhere] break-words'), '长 URL 与连续字符强制折行')
   assert.ok(view.includes('min-w-0 [overflow-wrap:anywhere]'), '说明容器可收缩')

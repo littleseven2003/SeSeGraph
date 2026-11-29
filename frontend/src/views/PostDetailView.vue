@@ -13,6 +13,7 @@ import {
 } from '../api/gallery.ts'
 import { changeCover, fetchMediaBlob, fetchProgress, thumbPath, uploadThumb, type ServerProgress } from '../api/posts.ts'
 import { MEDIA_FETCH_TIMEOUT_MS, MediaReadTimeoutError, THUMB_DECODE_TIMEOUT_MS, THUMB_MAX_PIXELS, THUMB_SAVE_TIMEOUT_MS, ThumbQueue, renderThumb, withTimeout } from '../utils/thumbs.ts'
+import { ThumbSaveTracker } from '../utils/thumb-retry.ts'
 import { ApiError } from '../api/client.ts'
 import { copyText } from '../utils/clipboard.ts'
 import { formatPublishedAt, formatPublishedDate, imageShareUrl, postShareUrl, readShareTemplate, renderShareText, statusLabel } from '../utils/gallery.ts'
@@ -81,6 +82,23 @@ interface ThumbBatch {
 let thumbBatch: ThumbBatch | null = null
 // 回存成功或服务端已有小图时记录版本，用于淘汰后切回版本化地址。
 const serverVersions = ref<Map<number, string>>(new Map())
+// 已知服务端缩略图地址失效的序号：thumbSrc 不再回退到该地址，避免 404 反复触发回源。
+const brokenThumbs = ref<Set<number>>(new Set())
+// 回存失败计数按「图集+媒体版本」持久化，跨本地缓存淘汰保留，达上限不再回源。
+const saveTracker = new ThumbSaveTracker()
+
+function markThumbBroken(sortOrder: number): void {
+  const next = new Set(brokenThumbs.value)
+  next.add(sortOrder)
+  brokenThumbs.value = next
+}
+
+function clearThumbBroken(sortOrder: number): void {
+  if (!brokenThumbs.value.has(sortOrder)) return
+  const next = new Set(brokenThumbs.value)
+  next.delete(sortOrder)
+  brokenThumbs.value = next
+}
 
 function autoRebuildable(image: { mime_type: string; file_size: number }): boolean {
   return !image.mime_type.startsWith('video/') && image.file_size <= THUMB_AUTO_REBUILD_BYTES
@@ -105,6 +123,7 @@ function disposeThumbs(): void {
   for (const entry of localThumbs.value.values()) URL.revokeObjectURL(entry.url)
   localThumbs.value = new Map()
   serverVersions.value = new Map()
+  brokenThumbs.value = new Set()
 }
 
 // loadThumbWithTimeouts 给取流、解码各自设硬时限：慢响应或卡住的解码都会及时放弃并释放队列。
@@ -154,15 +173,36 @@ function ensureBatch(): ThumbBatch {
     if (!batchCurrent(batch)) throw new Error('已切换图集')
     const thumb = await loadThumbWithTimeouts(pinnedPostId, order, signal)
     const version = versions.get(order) ?? ''
-    // 回存成功才登记版本化服务端地址；失败或超时只留本地展示，淘汰后按不可读处理，不反复回源。
+    // 回存成功才登记版本化服务端地址；超时/切帖通过 AbortController 真正取消 PUT 并释放连接。
     if (version !== '' && batchCurrent(batch)) {
+      const saveCtrl = new AbortController()
+      const abortOnQueue = (): void => saveCtrl.abort()
+      if (signal.aborted) saveCtrl.abort()
+      else signal.addEventListener('abort', abortOnQueue, { once: true })
       try {
-        await withTimeout(uploadThumb(pinnedPostId, order, version, thumb), THUMB_SAVE_TIMEOUT_MS, '回存超时')
+        await withTimeout(
+          uploadThumb(pinnedPostId, order, version, thumb, saveCtrl.signal),
+          THUMB_SAVE_TIMEOUT_MS,
+          '回存超时',
+        )
         if (batchCurrent(batch)) {
           serverVersions.value = new Map(serverVersions.value).set(order, version)
+          saveTracker.clear(pinnedPostId, order, version)
+          clearThumbBroken(order)
         }
       } catch {
-        // 回存失败：不登记服务端地址，避免淘汰后回退到 404 地址触发重复下载。
+        // 超时或真实失败：立即中止在途 PUT 释放连接；切帖导致的取消不计入失败次数。
+        saveCtrl.abort()
+        if (!signal.aborted) {
+          saveTracker.recordFailure(pinnedPostId, order, version)
+          if (batchCurrent(batch) && serverVersions.value.get(order) === version) {
+            const m = new Map(serverVersions.value)
+            m.delete(order)
+            serverVersions.value = m
+          }
+        }
+      } finally {
+        signal.removeEventListener('abort', abortOnQueue)
       }
     }
     return thumb
@@ -180,6 +220,7 @@ function ensureBatch(): ThumbBatch {
       const failed = new Set(failedThumbs.value)
       failed.delete(order)
       failedThumbs.value = failed
+      clearThumbBroken(order)
     },
     onFail: (order) => {
       if (!batchCurrent(batch)) return
@@ -218,28 +259,43 @@ function scheduleThumbs(): void {
   }
 }
 
-// onThumbError 处理服务端小图已被淘汰的 404：按序回源补齐（受队列重试上限约束，不再无限重下）。
+// onThumbError 处理服务端小图地址 404：清除该版本的服务端登记与失效地址，
+// 按「图集+媒体版本」的失败计数决定是否回源，避免 507 + 404 反复下载原件。
 function onThumbError(image: { sort_order: number; media_version: string; mime_type: string; file_size: number }): void {
   if (image.sort_order <= 0) return
-  const local = localThumbs.value.get(image.sort_order)
+  const order = image.sort_order
+  if (serverVersions.value.has(order)) {
+    const m = new Map(serverVersions.value)
+    m.delete(order)
+    serverVersions.value = m
+  }
+  // 记住该序号服务端地址已失效，thumbSrc 不再回退到这个 404 地址触发重复错误。
+  markThumbBroken(order)
+  const local = localThumbs.value.get(order)
   if (local !== undefined && local.version === image.media_version) {
-    // 本地已有同版本小图却仍报错，说明是服务端地址问题：标失败，避免重复回源。
-    markThumbFailed(image.sort_order)
+    markThumbFailed(order)
     return
   }
   if (!autoRebuildable(image)) {
-    markPendingPreview(image.sort_order)
+    markPendingPreview(order)
+    return
+  }
+  // 回存失败已达上限：不再回源，标为不可读。
+  if (saveTracker.gaveUp(postId.value, order, image.media_version)) {
+    markThumbFailed(order)
     return
   }
   const batch = ensureBatch()
-  if (image.media_version !== '') batch.versions.set(image.sort_order, image.media_version)
-  batch.queue.request(image.sort_order)
+  if (image.media_version !== '') batch.versions.set(order, image.media_version)
+  batch.queue.request(order)
 }
 
-// thumbSrc 按「本地同版本小图 → 版本化服务端地址 → 详情自带地址」优先，版本不符的旧 blob 不显示。
+// thumbSrc 按「本地同版本小图 → 版本化服务端地址 → 详情自带地址」优先；失效地址与旧版本 blob 都不显示。
 function thumbSrc(image: { sort_order: number; media_version: string; thumb_url: string }): string {
   const local = localThumbs.value.get(image.sort_order)
   if (local !== undefined && local.version === image.media_version) return local.url
+  // 已知服务端地址失效、本地又无可用小图：不再回退到 404 地址。
+  if (brokenThumbs.value.has(image.sort_order)) return ''
   const version = serverVersions.value.get(image.sort_order) ?? ''
   if (version !== '' && version === image.media_version) {
     return `/api/posts/${String(postId.value)}/media/${String(image.sort_order)}/thumb?v=${encodeURIComponent(version)}`
