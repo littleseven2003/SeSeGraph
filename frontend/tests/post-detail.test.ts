@@ -52,13 +52,22 @@ test('详情页是 1240 版心的非对称双栏，含进度与危险区', () =>
   assert.ok(view.includes('new ThumbQueue('), '回源走统一串行队列')
   assert.ok(view.includes('limit: 24'), '队列串行执行')
   assert.ok(view.includes('function disposeThumbs'), '切帖释放本地地址与在途请求')
-  assert.ok(view.includes('thumbVersions.set(image.sort_order, image.media_version)'), '回存使用发起时的内容版本')
+  assert.ok(view.includes('batch.versions.set(image.sort_order, image.media_version)'), '回存使用发起时的内容版本')
   assert.ok(view.includes('queueGeneration += 1'), '迟到的结果按批次丢弃')
   assert.ok(view.includes('第 {{ image.sort_order }} 张 · 点开查看'), '视频与大图提示点开查看')
   // 预览按媒体类型渲染，视频用 video 播放。
   assert.ok(view.includes('lightboxIsVideo'), '按类型判断预览组件')
   assert.ok(view.includes('<video'), '视频预览用 video 元素')
   assert.ok(view.includes('function mediaPath'), '预览统一走原媒体地址')
+  // 切帖复位与迟到响应丢弃。
+  assert.ok(view.includes('function resetPostState'), '切帖复位逐帖状态')
+  assert.ok(view.includes('let loadSeq = 0'), '加载按序号标记')
+  assert.ok(view.includes('if (seq !== loadSeq || postId.value !== targetId) return'), '旧响应一律丢弃')
+  assert.ok(view.includes('revealed.value = new Set()') && view.includes('lightbox.value = null'), '遮罩与弹层随切帖复位')
+  // 淘汰后切回版本化服务端地址。
+  assert.ok(view.includes('onEvict: (order) =>'), '淘汰时清本地地址')
+  assert.ok(view.includes('serverVersions'), '版本化服务端地址回退')
+  assert.ok(view.includes('loadThumbWithTimeouts') && view.includes('MEDIA_FETCH_TIMEOUT_MS'), '取流与解码带时限')
   // 长说明强制断行且默认全文展示。
   assert.ok(view.includes('[overflow-wrap:anywhere] break-words'), '长 URL 与连续字符强制折行')
   assert.ok(view.includes('min-w-0 [overflow-wrap:anywhere]'), '说明容器可收缩')

@@ -20,6 +20,8 @@ export interface DraftMeta {
   description: string
   authorName: string
   uploadMode: 'photo' | 'document'
+  /** autoCompress 沿用工作台的自动压缩选择：关闭时草稿直提不得压缩。 */
+  autoCompress: boolean
   publishIntent: '' | 'auto'
   tags: string
   /** coverKey 指向封面图片的 key，空串表示沿用第一张。 */
@@ -39,6 +41,7 @@ function emptyMeta(): DraftMeta {
     description: '',
     authorName: '',
     uploadMode: 'photo',
+    autoCompress: true,
     publishIntent: '',
     tags: '',
     coverKey: '',

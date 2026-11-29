@@ -1341,6 +1341,7 @@ async function goDraft(): Promise<void> {
     description: draft.value.description,
     authorName: draft.value.author,
     uploadMode: mode.value === 'document' ? 'document' : 'photo',
+    autoCompress: autoCompress.value,
     publishIntent: '',
     tags: draft.value.tags.join(','),
     coverKey: '',

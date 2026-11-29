@@ -12,7 +12,10 @@ test('草稿发布时随原件回存已生成的小图', () => {
   assert.equal(source.includes("import { commitPost, createPost, uploadImage } from"), false, '不再缺回存入口')
 
   // 草稿直提同样按实际处理结果上报压缩计数，历史 NULL 不受影响。
-  assert.ok(source.includes('needsCompression(mode, image.name, image.size)'), '按画质与体积判定是否压缩')
+  assert.ok(source.includes('evaluateMedia('), '压缩判定复用统一策略')
+  assert.ok(source.includes('isAnimatedImage(image.file, image.name)'), '动图识别后再判定')
+  assert.ok(source.includes('draftState.meta.autoCompress !== false'), '沿用工作台自动压缩开关')
   assert.ok(source.includes('compressImage(file, target)'), '提交前完成压缩')
+  assert.equal(source.includes('needsCompression('), false, '不再绕过统一判定')
   assert.ok(source.includes('compressed_count: draftState.images.length'), '按处理项数上报压缩计数')
 })

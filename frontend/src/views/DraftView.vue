@@ -16,8 +16,9 @@ import {
   PHOTO_LIMIT_BYTES,
   compressFallback,
   compressImage,
+  evaluateMedia,
+  isAnimatedImage,
   keepOriginalAfterCompress,
-  needsCompression,
 } from '../utils/media.ts'
 import { blurEnabled } from '../utils/blur.ts'
 import { clearDraft, draftState, hasDraft } from '../stores/draft.ts'
@@ -159,33 +160,43 @@ async function publish(): Promise<void> {
   progress.value = { done: 0, total: draftState.images.length }
   let postID = 0
   try {
-    // 草稿直提也走与工作台一致的压缩口径：提交前逐项处理并记录压缩计数。
+    // 草稿直提与工作台共享同一套压缩策略：动图保留、关闭自动压缩则不压。
     const mode = draftState.meta.uploadMode === 'document' ? 'document' : 'photo'
+    const autoCompress = draftState.meta.autoCompress !== false
     const limit = mode === 'document' ? DOCUMENT_LIMIT_BYTES : PHOTO_LIMIT_BYTES
     const target = mode === 'document' ? COMPRESS_TARGET_DOCUMENT : COMPRESS_TARGET_BYTES
     const payloads: { file: Blob; mime: string }[] = []
     for (const image of draftState.images) {
       let file: Blob = image.file
       let mime = image.file.type
-      if (image.kind !== 'video' && needsCompression(mode, image.name, image.size)) {
-        try {
-          const result = await compressImage(file, target)
-          if (!keepOriginalAfterCompress(image.size, result.toSize, limit)) {
-            file = result.blob
-            mime = result.blob.type || 'image/webp'
-          }
-        } catch {
-          if (compressFallback(image.size, limit) === 'block') {
-            error.value = `${image.name} 压缩失败且超过上限，请换图后重试`
-            busy.value = false
-            return
+      if (image.kind !== 'video') {
+        const animated = await isAnimatedImage(image.file, image.name)
+        const animatedKind = animated ? (image.name.toLowerCase().endsWith('.gif') ? 'gif' as const : 'other' as const) : undefined
+        const verdict = evaluateMedia(
+          { kind: 'image', size: image.size, compressed: false, animated, animatedKind },
+          mode,
+          autoCompress,
+        )
+        if (verdict.state === 'blocked') {
+          error.value = `${image.name}：${verdict.label}，请换图或调整画质`
+          busy.value = false
+          return
+        }
+        if (verdict.state === 'pending') {
+          try {
+            const result = await compressImage(file, target)
+            if (!keepOriginalAfterCompress(image.size, result.toSize, limit)) {
+              file = result.blob
+              mime = result.blob.type || 'image/webp'
+            }
+          } catch {
+            if (compressFallback(image.size, limit) === 'block') {
+              error.value = `${image.name} 压缩失败且超过上限，请换图后重试`
+              busy.value = false
+              return
+            }
           }
         }
-      }
-      if (image.kind !== 'video' && file.size > limit) {
-        error.value = `${image.name} 超过 ${mode === 'photo' ? '10MB' : '20MB'} 上限，请换图或改画质`
-        busy.value = false
-        return
       }
       payloads.push({ file, mime })
     }

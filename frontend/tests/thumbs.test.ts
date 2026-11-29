@@ -451,3 +451,43 @@ test('单张被拒绝后队列继续处理下一项', async () => {
   assert.equal(queue.has(2), true)
   assert.equal(queue.has(1), false)
 })
+
+test('ThumbQueue 超限淘汰时回调 onEvict，界面可切回服务端地址', async () => {
+  const evicted: number[] = []
+  const queue = new ThumbQueue(async (order) => new Blob([String(order)], { type: 'image/webp' }), {
+    limit: 2,
+    createUrl: () => 'blob:mock',
+    revokeUrl: () => undefined,
+    onEvict: (order) => evicted.push(order),
+  })
+  queue.request(1)
+  queue.request(2)
+  queue.request(3)
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.deepEqual(evicted, [1], '超过上限先淘汰最早的一项')
+  assert.equal(queue.has(3), true, '新项保留')
+})
+
+test('大图集 35 张串行回源：峰值 1，超出上限按序淘汰并回调', async () => {
+  let active = 0
+  let peak = 0
+  const evicted: number[] = []
+  const queue = new ThumbQueue(async (order) => {
+    active += 1
+    peak = Math.max(peak, active)
+    await new Promise((resolve) => setTimeout(resolve, 1))
+    active -= 1
+    return new Blob([String(order)], { type: 'image/webp' })
+  }, {
+    limit: 24,
+    createUrl: () => 'blob:mock',
+    revokeUrl: () => undefined,
+    onEvict: (order) => evicted.push(order),
+  })
+  for (let order = 1; order <= 35; order += 1) queue.request(order)
+  await new Promise((resolve) => setTimeout(resolve, 400))
+  assert.equal(peak, 1, '同一时间最多一张在途')
+  assert.equal(queue.size, 24, '缓存在上限内')
+  assert.equal(evicted.length, 11, '35 张淘汰最早 11 项')
+  assert.deepEqual(evicted, Array.from({ length: 11 }, (_, index) => index + 1), '按请求顺序淘汰')
+})

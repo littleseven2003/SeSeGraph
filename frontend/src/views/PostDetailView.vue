@@ -12,7 +12,7 @@ import {
   type PostDetail,
 } from '../api/gallery.ts'
 import { changeCover, fetchMediaBlob, fetchProgress, thumbPath, uploadThumb, type ServerProgress } from '../api/posts.ts'
-import { THUMB_MAX_PIXELS, ThumbQueue, renderThumb } from '../utils/thumbs.ts'
+import { MEDIA_FETCH_TIMEOUT_MS, THUMB_DECODE_TIMEOUT_MS, THUMB_MAX_PIXELS, ThumbQueue, renderThumb } from '../utils/thumbs.ts'
 import { ApiError } from '../api/client.ts'
 import { copyText } from '../utils/clipboard.ts'
 import { formatPublishedAt, formatPublishedDate, imageShareUrl, postShareUrl, readShareTemplate, renderShareText, statusLabel } from '../utils/gallery.ts'
@@ -47,9 +47,16 @@ const pendingPreview = ref<Set<number>>(new Set())
 const THUMB_AUTO_REBUILD_BYTES = 8 << 20
 
 // 回源队列串行执行：同一时间最多一张原媒体在途，切帖或刷新即作废旧批次。
-let thumbQueue: ThumbQueue | null = null
+interface ThumbBatch {
+  queue: ThumbQueue
+  versions: Map<number, string>
+  postId: number
+  generation: number
+}
+let thumbBatch: ThumbBatch | null = null
 let queueGeneration = 0
-const thumbVersions = new Map<number, string>()
+// 回存成功或服务端已有小图时记录版本，用于淘汰后切回版本化地址。
+const serverVersions = ref<Map<number, string>>(new Map())
 
 function autoRebuildable(image: { mime_type: string; file_size: number }): boolean {
   return !image.mime_type.startsWith('video/') && image.file_size <= THUMB_AUTO_REBUILD_BYTES
@@ -70,36 +77,61 @@ function markThumbFailed(sortOrder: number): void {
 // disposeThumbs 让旧批次的在途请求与本地地址全部作废，切帖不会串图。
 function disposeThumbs(): void {
   queueGeneration += 1
-  thumbQueue?.dispose()
-  thumbQueue = null
+  thumbBatch?.queue.dispose()
+  thumbBatch = null
   for (const url of localThumbs.value.values()) URL.revokeObjectURL(url)
   localThumbs.value = new Map()
-  thumbVersions.clear()
+  serverVersions.value = new Map()
 }
 
-// ensureQueue 按当前图集与批次建串行队列；迟到结果不会写回新帖。
-function ensureQueue(): ThumbQueue {
-  if (thumbQueue !== null) return thumbQueue
+// loadThumbWithTimeouts 给取流与解码各自设时限：慢请求会及时放弃并释放队列。
+async function loadThumbWithTimeouts(pinnedPostId: number, order: number, signal: AbortSignal): Promise<Blob> {
+  const controller = new AbortController()
+  const forward = () => controller.abort()
+  signal.addEventListener('abort', forward)
+  const fetchTimer = window.setTimeout(() => controller.abort(), MEDIA_FETCH_TIMEOUT_MS)
+  try {
+    const media = await fetchMediaBlob(pinnedPostId, order, controller.signal)
+    window.clearTimeout(fetchTimer)
+    const decodeTimer = window.setTimeout(() => controller.abort(), THUMB_DECODE_TIMEOUT_MS)
+    try {
+      return await renderThumb(media, THUMB_MAX_PIXELS, controller.signal)
+    } finally {
+      window.clearTimeout(decodeTimer)
+    }
+  } finally {
+    window.clearTimeout(fetchTimer)
+    signal.removeEventListener('abort', forward)
+  }
+}
+
+// ensureBatch 按当前图集与批次建串行队列；版本表随批次隔离，迟到结果不会写回新帖。
+function ensureBatch(): ThumbBatch {
+  if (thumbBatch !== null) return thumbBatch
   const generation = queueGeneration
   const pinnedPostId = postId.value
   if (pinnedPostId <= 0) throw new Error('图集编号无效')
-  thumbQueue = new ThumbQueue(async (order, signal) => {
+  const versions = new Map<number, string>()
+  const queue = new ThumbQueue(async (order, signal) => {
     if (disposed || generation !== queueGeneration || postId.value !== pinnedPostId) {
       throw new Error('已切换图集')
     }
-    const media = await fetchMediaBlob(pinnedPostId, order, signal)
-    const thumb = await renderThumb(media, THUMB_MAX_PIXELS, signal)
-    const version = thumbVersions.get(order) ?? ''
-    if (version !== '' && generation === queueGeneration) {
+    const thumb = await loadThumbWithTimeouts(pinnedPostId, order, signal)
+    const version = versions.get(order) ?? ''
+    if (version !== '' && generation === queueGeneration && postId.value === pinnedPostId) {
       // 回存继续用发起时的图集与内容版本。
       await uploadThumb(pinnedPostId, order, version, thumb).catch(() => undefined)
+      if (generation === queueGeneration) {
+        serverVersions.value = new Map(serverVersions.value).set(order, version)
+      }
     }
     return thumb
   }, {
     limit: 24,
     onStore: (order) => {
-      const url = thumbQueue?.get(order) ?? ''
-      if (url === '' || generation !== queueGeneration) return
+      if (generation !== queueGeneration) return
+      const url = queue.get(order)
+      if (url === '') return
       const next = new Map(localThumbs.value)
       next.set(order, url)
       localThumbs.value = next
@@ -111,25 +143,35 @@ function ensureQueue(): ThumbQueue {
       if (generation !== queueGeneration) return
       markThumbFailed(order)
     },
+    onEvict: (order) => {
+      if (generation !== queueGeneration) return
+      // 淘汰即释放本地地址，界面切回版本化服务端地址，避免引用已释放的 blob。
+      const next = new Map(localThumbs.value)
+      next.delete(order)
+      localThumbs.value = next
+    },
   })
-  return thumbQueue
+  thumbBatch = { queue, versions, postId: pinnedPostId, generation }
+  return thumbBatch
 }
 
 // scheduleThumbs 在详情读回后按序排队：已有小图的交给 <img>，缺失的走串行回源。
 function scheduleThumbs(): void {
-  disposeThumbs()
   const images = detail.value?.images ?? []
   if (images.length === 0) return
-  const queue = ensureQueue()
+  const batch = ensureBatch()
   for (const image of images) {
     if (image.status !== 'stored') continue
-    if (image.thumb_url !== '' ) continue
+    if (image.thumb_url !== '') {
+      serverVersions.value = new Map(serverVersions.value).set(image.sort_order, image.media_version)
+      continue
+    }
     if (!autoRebuildable(image)) {
       markPendingPreview(image.sort_order)
       continue
     }
-    thumbVersions.set(image.sort_order, image.media_version)
-    queue.request(image.sort_order)
+    if (image.media_version !== '') batch.versions.set(image.sort_order, image.media_version)
+    batch.queue.request(image.sort_order)
   }
 }
 
@@ -144,13 +186,18 @@ function onThumbError(image: { sort_order: number; media_version: string; mime_t
     markPendingPreview(image.sort_order)
     return
   }
-  thumbVersions.set(image.sort_order, image.media_version)
-  ensureQueue().request(image.sort_order)
+  const batch = ensureBatch()
+  if (image.media_version !== '') batch.versions.set(image.sort_order, image.media_version)
+  batch.queue.request(image.sort_order)
 }
 
 function thumbSrc(image: { sort_order: number; media_version: string; thumb_url: string }): string {
   const local = localThumbs.value.get(image.sort_order) ?? ''
   if (local !== '') return local
+  const version = serverVersions.value.get(image.sort_order) ?? ''
+  if (version !== '') {
+    return `/api/posts/${String(postId.value)}/media/${String(image.sort_order)}/thumb?v=${encodeURIComponent(version)}`
+  }
   return image.thumb_url !== '' ? thumbUrl(image) : ''
 }
 
@@ -249,26 +296,63 @@ function messageOf(cause: unknown): string {
   return '网络异常，请稍后重试'
 }
 
+// loadSeq 标记每次加载：切帖或快速连续切帖时，旧响应一律丢弃。
+let loadSeq = 0
+
+// resetPostState 切帖时复位全部逐帖状态：失败标记、遮罩、弹层与本地小图都不带到下一帖。
+function resetPostState(): void {
+  loadSeq += 1
+  if (pollTimer !== null) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+  detail.value = null
+  progress.value = null
+  loading.value = true
+  error.value = ''
+  notice.value = ''
+  editing.value = false
+  confirmDelete.value = false
+  form.value = { title: '', description: '', authorName: '', tagsText: '' }
+  revealed.value = new Set()
+  lightbox.value = null
+  failedThumbs.value = new Set()
+  pendingPreview.value = new Set()
+  disposeThumbs()
+}
+
 async function load(): Promise<void> {
+  const targetId = postId.value
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   try {
-    detail.value = await fetchPostDetail(postId.value)
+    const [detailResult, progressResult] = await Promise.all([
+      fetchPostDetail(targetId),
+      fetchProgress(targetId).catch(() => null),
+    ])
+    // 切帖或又发起新一轮加载：旧详情与进度都丢弃，避免地址与内容错位。
+    if (seq !== loadSeq || postId.value !== targetId) return
+    detail.value = detailResult
+    progress.value = progressResult
     form.value = {
-      title: detail.value.title,
-      description: detail.value.description,
-      authorName: detail.value.author_name,
-      tagsText: detail.value.tags.join('，'),
+      title: detailResult.title,
+      description: detailResult.description,
+      authorName: detailResult.author_name,
+      tagsText: detailResult.tags.join('，'),
     }
-    progress.value = await fetchProgress(postId.value).catch(() => null)
     syncPolling()
   } catch (cause) {
+    if (seq !== loadSeq || postId.value !== targetId) return
     error.value = messageOf(cause)
     detail.value = null
+    progress.value = null
   } finally {
-    loading.value = false
-    scheduleThumbs()
-    followAnchor()
+    if (seq === loadSeq && postId.value === targetId) {
+      loading.value = false
+      scheduleThumbs()
+      followAnchor()
+    }
   }
 }
 
@@ -420,7 +504,7 @@ function openLightbox(sortOrder: number): void {
   lightbox.value = sortOrder
 }
 
-watch(postId, () => { disposeThumbs(); void load() })
+watch(postId, () => { resetPostState(); void load() })
 
 onMounted(() => {
   void load()

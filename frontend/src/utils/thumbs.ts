@@ -267,6 +267,8 @@ export interface ThumbQueueOptions {
   onStore?: (order: number) => void
   /** 单张读取失败或超时后回调，界面据此结束加载动画并显示占位。 */
   onFail?: (order: number) => void
+  /** 超限淘汰时回调，界面据此把该序号切回服务端地址。 */
+  onEvict?: (order: number) => void
 }
 
 // ThumbQueue 串行回源并做 LRU 淘汰，任一时刻最多一个请求在途。
@@ -279,6 +281,7 @@ export class ThumbQueue {
   private readonly pinned = new Set<number>()
   private readonly onStore: ((order: number) => void) | undefined
   private readonly onFail: ((order: number) => void) | undefined
+  private readonly onEvict: ((order: number) => void) | undefined
   private readonly waiting: number[] = []
   private current: AbortController | null = null
   private running = false
@@ -292,6 +295,7 @@ export class ThumbQueue {
     this.revokeUrl = options.revokeUrl ?? ((url) => URL.revokeObjectURL(url))
     this.onStore = options.onStore
     this.onFail = options.onFail
+    this.onEvict = options.onEvict
   }
 
   /** size 返回当前缓存的缩略图数量。 */
@@ -375,6 +379,7 @@ export class ThumbQueue {
       const url = this.cache.get(victim) ?? ''
       this.cache.delete(victim)
       if (url !== '') this.revokeUrl(url)
+      this.onEvict?.(victim)
     }
   }
 
