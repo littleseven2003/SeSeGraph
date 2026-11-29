@@ -328,12 +328,14 @@ onBeforeUnmount(() => {
           </label>
 
           <div class="flex w-full items-center gap-2 sm:w-auto">
-            <router-link
-              :to="{ name: 'workbench' }"
+            <a
+              href="/workbench"
+              target="_blank"
+              rel="noopener"
               class="inline-flex h-11 flex-1 shrink-0 items-center justify-center rounded-xl bg-brand px-4 text-sm font-medium text-brand-ink transition hover:bg-brand-strong sm:flex-none"
             >
               新建图集
-            </router-link>
+            </a>
           </div>
         </div>
       </div>

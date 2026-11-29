@@ -32,14 +32,14 @@ router.beforeEach(async (to) => {
       return to.name === 'setup' ? true : { name: 'setup' }
     }
     if (!status.authenticated) {
-      return to.name === 'login' ? true : { name: 'login' }
+      return to.name === 'login' ? true : { name: 'login', query: { redirect: to.fullPath } }
     }
     if (to.name === 'login' || to.name === 'setup') {
       return { name: 'home' }
     }
     return true
   } catch {
-    return to.name === 'login' ? true : { name: 'login' }
+    return to.name === 'login' ? true : { name: 'login', query: { redirect: to.fullPath } }
   }
 })
 

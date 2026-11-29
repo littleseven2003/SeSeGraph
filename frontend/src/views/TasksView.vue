@@ -333,12 +333,14 @@ onBeforeUnmount(() => {
             共 {{ total }} 个<template v-if="filtered"> · {{ filterLabel }}</template>
           </p>
         </div>
-        <router-link
-          :to="{ name: 'workbench' }"
+        <a
+          href="/workbench"
+          target="_blank"
+          rel="noopener"
           class="inline-flex h-11 items-center rounded-xl bg-brand px-4 text-sm font-medium text-brand-ink transition hover:bg-brand-strong"
         >
           新建图集
-        </router-link>
+        </a>
       </div>
 
       <div class="mt-3 max-w-full overflow-x-auto overscroll-x-contain">

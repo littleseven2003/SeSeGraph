@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ApiError, login } from '../api/client'
 import BrandMark from '../components/BrandMark.vue'
 import PasswordVisibilityToggle from '../components/PasswordVisibilityToggle.vue'
 
 const router = useRouter()
+const route = useRoute()
 const username = ref('')
 const password = ref('')
 const pending = ref(false)
@@ -18,7 +19,10 @@ async function submit(): Promise<void> {
   pending.value = true
   try {
     await login(username.value.trim(), password.value)
-    await router.replace({ name: 'home' })
+    // 登录后回到站内原入口（如新标签页打开的 /workbench）；只接受站内绝对路径，避免开放跳转。
+    const target = route.query.redirect
+    const safe = typeof target === 'string' && target.startsWith('/') && !target.startsWith('//') ? target : ''
+    await router.replace(safe !== '' ? safe : { name: 'home' })
   } catch (error) {
     errorMessage.value = error instanceof ApiError ? error.message : '登录失败，请稍后重试'
   } finally {
