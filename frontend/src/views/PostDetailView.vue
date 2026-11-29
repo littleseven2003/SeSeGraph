@@ -12,7 +12,7 @@ import {
   type PostDetail,
 } from '../api/gallery.ts'
 import { changeCover, fetchMediaBlob, fetchProgress, thumbPath, uploadThumb, type ServerProgress } from '../api/posts.ts'
-import { THUMB_MAX_PIXELS, renderThumb } from '../utils/thumbs.ts'
+import { THUMB_MAX_PIXELS, ThumbQueue, renderThumb } from '../utils/thumbs.ts'
 import { ApiError } from '../api/client.ts'
 import { copyText } from '../utils/clipboard.ts'
 import { formatPublishedAt, formatPublishedDate, imageShareUrl, postShareUrl, readShareTemplate, renderShareText, statusLabel } from '../utils/gallery.ts'
@@ -42,10 +42,14 @@ const lightbox = ref<number | null>(null)
 const failedThumbs = ref<Set<number>>(new Set())
 // 服务端还没有小图时（例如旧任务只传了原件）在浏览器内回源生成，先显示本地对象地址。
 const localThumbs = ref<Map<number, string>>(new Map())
-const rebuilding = new Set<number>()
 // 视频与超过 8MB 的原图不自动回源：等用户点开预览再取，避免打开详情就拉大文件。
 const pendingPreview = ref<Set<number>>(new Set())
 const THUMB_AUTO_REBUILD_BYTES = 8 << 20
+
+// 回源队列串行执行：同一时间最多一张原媒体在途，切帖或刷新即作废旧批次。
+let thumbQueue: ThumbQueue | null = null
+let queueGeneration = 0
+const thumbVersions = new Map<number, string>()
 
 function autoRebuildable(image: { mime_type: string; file_size: number }): boolean {
   return !image.mime_type.startsWith('video/') && image.file_size <= THUMB_AUTO_REBUILD_BYTES
@@ -63,7 +67,73 @@ function markThumbFailed(sortOrder: number): void {
   failedThumbs.value = next
 }
 
-// onThumbError 处理缩略图 404：先尝试回源生成一次，仍失败才落到占位块。
+// disposeThumbs 让旧批次的在途请求与本地地址全部作废，切帖不会串图。
+function disposeThumbs(): void {
+  queueGeneration += 1
+  thumbQueue?.dispose()
+  thumbQueue = null
+  for (const url of localThumbs.value.values()) URL.revokeObjectURL(url)
+  localThumbs.value = new Map()
+  thumbVersions.clear()
+}
+
+// ensureQueue 按当前图集与批次建串行队列；迟到结果不会写回新帖。
+function ensureQueue(): ThumbQueue {
+  if (thumbQueue !== null) return thumbQueue
+  const generation = queueGeneration
+  const pinnedPostId = postId.value
+  if (pinnedPostId <= 0) throw new Error('图集编号无效')
+  thumbQueue = new ThumbQueue(async (order, signal) => {
+    if (disposed || generation !== queueGeneration || postId.value !== pinnedPostId) {
+      throw new Error('已切换图集')
+    }
+    const media = await fetchMediaBlob(pinnedPostId, order, signal)
+    const thumb = await renderThumb(media, THUMB_MAX_PIXELS, signal)
+    const version = thumbVersions.get(order) ?? ''
+    if (version !== '' && generation === queueGeneration) {
+      // 回存继续用发起时的图集与内容版本。
+      await uploadThumb(pinnedPostId, order, version, thumb).catch(() => undefined)
+    }
+    return thumb
+  }, {
+    limit: 24,
+    onStore: (order) => {
+      const url = thumbQueue?.get(order) ?? ''
+      if (url === '' || generation !== queueGeneration) return
+      const next = new Map(localThumbs.value)
+      next.set(order, url)
+      localThumbs.value = next
+      const failed = new Set(failedThumbs.value)
+      failed.delete(order)
+      failedThumbs.value = failed
+    },
+    onFail: (order) => {
+      if (generation !== queueGeneration) return
+      markThumbFailed(order)
+    },
+  })
+  return thumbQueue
+}
+
+// scheduleThumbs 在详情读回后按序排队：已有小图的交给 <img>，缺失的走串行回源。
+function scheduleThumbs(): void {
+  disposeThumbs()
+  const images = detail.value?.images ?? []
+  if (images.length === 0) return
+  const queue = ensureQueue()
+  for (const image of images) {
+    if (image.status !== 'stored') continue
+    if (image.thumb_url !== '' ) continue
+    if (!autoRebuildable(image)) {
+      markPendingPreview(image.sort_order)
+      continue
+    }
+    thumbVersions.set(image.sort_order, image.media_version)
+    queue.request(image.sort_order)
+  }
+}
+
+// onThumbError 处理服务端小图已被淘汰的 404：按序回源补齐一次。
 function onThumbError(image: { sort_order: number; media_version: string; mime_type: string; file_size: number }): void {
   if (image.sort_order <= 0) return
   if (localThumbs.value.has(image.sort_order)) {
@@ -74,36 +144,27 @@ function onThumbError(image: { sort_order: number; media_version: string; mime_t
     markPendingPreview(image.sort_order)
     return
   }
-  void rebuildThumb(image)
+  thumbVersions.set(image.sort_order, image.media_version)
+  ensureQueue().request(image.sort_order)
 }
 
-// rebuildThumb 读原件、生成 512px 小图并回存；成功后用本地地址替换破图。
-async function rebuildThumb(image: { sort_order: number; media_version: string }): Promise<void> {
-  if (rebuilding.has(image.sort_order) || disposed) return
-  rebuilding.add(image.sort_order)
-  try {
-    const media = await fetchMediaBlob(postId.value, image.sort_order)
-    const thumb = await renderThumb(media, THUMB_MAX_PIXELS)
-    const url = URL.createObjectURL(thumb)
-    const next = new Map(localThumbs.value)
-    next.set(image.sort_order, url)
-    localThumbs.value = next
-    if (image.media_version !== '') {
-      await uploadThumb(postId.value, image.sort_order, image.media_version, thumb).catch(() => undefined)
-    }
-    const failed = new Set(failedThumbs.value)
-    failed.delete(image.sort_order)
-    failedThumbs.value = failed
-  } catch {
-    markThumbFailed(image.sort_order)
-  } finally {
-    rebuilding.delete(image.sort_order)
-  }
+function thumbSrc(image: { sort_order: number; media_version: string; thumb_url: string }): string {
+  const local = localThumbs.value.get(image.sort_order) ?? ''
+  if (local !== '') return local
+  return image.thumb_url !== '' ? thumbUrl(image) : ''
 }
 
-function thumbSrc(image: { sort_order: number; media_version: string }): string {
-  return localThumbs.value.get(image.sort_order) ?? thumbUrl(image)
+function mediaPath(order: number): string {
+  return `/api/posts/${postId.value}/media/${order}`
 }
+
+const lightboxImage = computed(() =>
+  detail.value === null || lightbox.value === null
+    ? null
+    : detail.value.images.find((image) => image.sort_order === lightbox.value) ?? null,
+)
+const lightboxIsVideo = computed(() => (lightboxImage.value?.mime_type ?? '').startsWith('video/'))
+
 const confirmDelete = ref(false)
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
@@ -206,6 +267,7 @@ async function load(): Promise<void> {
     detail.value = null
   } finally {
     loading.value = false
+    scheduleThumbs()
     followAnchor()
   }
 }
@@ -358,7 +420,7 @@ function openLightbox(sortOrder: number): void {
   lightbox.value = sortOrder
 }
 
-watch(postId, () => void load())
+watch(postId, () => { disposeThumbs(); void load() })
 
 onMounted(() => {
   void load()
@@ -366,7 +428,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true
-  for (const url of localThumbs.value.values()) URL.revokeObjectURL(url)
+  disposeThumbs()
   if (pollTimer !== null) clearInterval(pollTimer)
 })
 </script>
@@ -430,7 +492,7 @@ onBeforeUnmount(() => {
                 <div class="group relative overflow-hidden rounded-lg border border-line bg-canvas">
                   <button type="button" class="relative block aspect-[3/2] w-full sm:aspect-[4/3]" :aria-label="`预览第 ${image.sort_order} 张`" @click="openLightbox(image.sort_order)">
                     <img
-                      v-if="!failedThumbs.has(image.sort_order) && !pendingPreview.has(image.sort_order)"
+                      v-if="thumbSrc(image) !== '' && !failedThumbs.has(image.sort_order)"
                       :src="thumbSrc(image)"
                       :alt="`第 ${image.sort_order} 张`"
                       class="h-full w-full object-cover transition"
@@ -438,6 +500,17 @@ onBeforeUnmount(() => {
                       loading="lazy"
                       @error="onThumbError(image)"
                     />
+                    <span
+                      v-else-if="failedThumbs.has(image.sort_order)"
+                      class="flex h-full w-full flex-col items-center justify-center gap-1 bg-canvas px-2 text-center text-[11px] leading-tight text-muted"
+                    >
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" class="h-5 w-5" aria-hidden="true">
+                        <rect x="3" y="4" width="18" height="16" rx="2" />
+                        <path d="m3 16 4.5-4.5L12 16l3-3 6 6" stroke-linecap="round" stroke-linejoin="round" />
+                        <circle cx="8.5" cy="8.5" r="1.3" />
+                      </svg>
+                      第 {{ image.sort_order }} 张暂不可读
+                    </span>
                     <span
                       v-else-if="pendingPreview.has(image.sort_order)"
                       class="flex h-full w-full flex-col items-center justify-center gap-1 bg-canvas px-2 text-center text-[11px] leading-tight text-muted"
@@ -449,15 +522,10 @@ onBeforeUnmount(() => {
                       第 {{ image.sort_order }} 张 · 点开查看
                     </span>
                     <span
-                      v-else-if="failedThumbs.has(image.sort_order)"
-                      class="flex h-full w-full flex-col items-center justify-center gap-1 bg-canvas px-2 text-center text-[11px] leading-tight text-muted"
+                      v-else
+                      class="flex h-full w-full items-center justify-center bg-canvas px-2 text-center text-[11px] leading-tight text-muted"
                     >
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" class="h-5 w-5" aria-hidden="true">
-                        <rect x="3" y="4" width="18" height="16" rx="2" />
-                        <path d="m3 16 4.5-4.5L12 16l3-3 6 6" stroke-linecap="round" stroke-linejoin="round" />
-                        <circle cx="8.5" cy="8.5" r="1.3" />
-                      </svg>
-                      第 {{ image.sort_order }} 张暂不可读
+                      第 {{ image.sort_order }} 张生成中…
                     </span>
                     <span v-if="masked(image.sort_order)" class="absolute inset-0 flex items-center justify-center bg-ink/10 text-ink/70">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" class="h-6 w-6" aria-hidden="true">
@@ -623,8 +691,16 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div v-if="lightbox !== null" class="fixed inset-0 z-40 flex items-center justify-center bg-ink/70 p-4" role="dialog" aria-modal="true" aria-label="图片预览" @click.self="lightbox = null">
-        <img :src="`/api/posts/${String(postId)}/media/${String(lightbox)}`" :alt="`第 ${String(lightbox)} 张`" class="max-h-[86vh] max-w-full rounded-lg object-contain" />
+      <div v-if="lightbox !== null" class="fixed inset-0 z-40 flex items-center justify-center bg-ink/70 p-4" role="dialog" aria-modal="true" aria-label="媒体预览" @click.self="lightbox = null">
+        <video
+          v-if="lightboxIsVideo"
+          :src="mediaPath(lightbox)"
+          controls
+          autoplay
+          playsinline
+          class="max-h-[86vh] max-w-full rounded-lg bg-ink object-contain"
+        />
+        <img v-else :src="mediaPath(lightbox)" :alt="`第 ${String(lightbox)} 张`" class="max-h-[86vh] max-w-full rounded-lg object-contain" />
         <button type="button" class="absolute right-4 top-4 inline-flex h-10 w-10 items-center justify-center rounded-lg bg-surface text-ink" aria-label="关闭预览" @click="lightbox = null">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="h-4 w-4" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke-linecap="round" /></svg>
         </button>

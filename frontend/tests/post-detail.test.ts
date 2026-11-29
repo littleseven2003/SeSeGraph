@@ -48,11 +48,17 @@ test('详情页是 1240 版心的非对称双栏，含进度与危险区', () =>
   assert.equal(bar.includes('-m-2'), false, '媒体操作按钮不用负外边距，相邻热区不再重叠')
   assert.ok(view.includes('sm:h-7 sm:w-7'), '桌面操作按钮收紧')
   assert.ok(view.includes('imageShareUrl'), '单图链接沿用公开条件')
-  // 缩略图缺失时回源生成，视频与大图等点开预览再取。
-  assert.ok(view.includes('function rebuildThumb'), '冷缓存回源生成小图')
-  assert.ok(view.includes('uploadThumb(postId.value, image.sort_order, image.media_version'), '生成后按内容版本回存')
-  assert.ok(view.includes('THUMB_AUTO_REBUILD_BYTES = 8 << 20'), '大图不自动回源')
+  // 冷缓存回源走串行队列：同一时间最多一张原媒体在途，切帖按批次作废。
+  assert.ok(view.includes('new ThumbQueue('), '回源走统一串行队列')
+  assert.ok(view.includes('limit: 24'), '队列串行执行')
+  assert.ok(view.includes('function disposeThumbs'), '切帖释放本地地址与在途请求')
+  assert.ok(view.includes('thumbVersions.set(image.sort_order, image.media_version)'), '回存使用发起时的内容版本')
+  assert.ok(view.includes('queueGeneration += 1'), '迟到的结果按批次丢弃')
   assert.ok(view.includes('第 {{ image.sort_order }} 张 · 点开查看'), '视频与大图提示点开查看')
+  // 预览按媒体类型渲染，视频用 video 播放。
+  assert.ok(view.includes('lightboxIsVideo'), '按类型判断预览组件')
+  assert.ok(view.includes('<video'), '视频预览用 video 元素')
+  assert.ok(view.includes('function mediaPath'), '预览统一走原媒体地址')
   // 长说明强制断行且默认全文展示。
   assert.ok(view.includes('[overflow-wrap:anywhere] break-words'), '长 URL 与连续字符强制折行')
   assert.ok(view.includes('min-w-0 [overflow-wrap:anywhere]'), '说明容器可收缩')
