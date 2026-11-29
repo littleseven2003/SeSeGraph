@@ -9,6 +9,16 @@ import { splitTags, type PostMeta } from '../utils/meta.ts'
 import { makeCoverFromMedia } from '../utils/cover.ts'
 import { TOUCH_REVEAL_MS } from '../utils/gallery.ts'
 import { renderThumb, THUMB_MAX_PIXELS } from '../utils/thumbs.ts'
+import {
+  COMPRESS_TARGET_BYTES,
+  COMPRESS_TARGET_DOCUMENT,
+  DOCUMENT_LIMIT_BYTES,
+  PHOTO_LIMIT_BYTES,
+  compressFallback,
+  compressImage,
+  keepOriginalAfterCompress,
+  needsCompression,
+} from '../utils/media.ts'
 import { blurEnabled } from '../utils/blur.ts'
 import { clearDraft, draftState, hasDraft } from '../stores/draft.ts'
 
@@ -149,6 +159,37 @@ async function publish(): Promise<void> {
   progress.value = { done: 0, total: draftState.images.length }
   let postID = 0
   try {
+    // 草稿直提也走与工作台一致的压缩口径：提交前逐项处理并记录压缩计数。
+    const mode = draftState.meta.uploadMode === 'document' ? 'document' : 'photo'
+    const limit = mode === 'document' ? DOCUMENT_LIMIT_BYTES : PHOTO_LIMIT_BYTES
+    const target = mode === 'document' ? COMPRESS_TARGET_DOCUMENT : COMPRESS_TARGET_BYTES
+    const payloads: { file: Blob; mime: string }[] = []
+    for (const image of draftState.images) {
+      let file: Blob = image.file
+      let mime = image.file.type
+      if (image.kind !== 'video' && needsCompression(mode, image.name, image.size)) {
+        try {
+          const result = await compressImage(file, target)
+          if (!keepOriginalAfterCompress(image.size, result.toSize, limit)) {
+            file = result.blob
+            mime = result.blob.type || 'image/webp'
+          }
+        } catch {
+          if (compressFallback(image.size, limit) === 'block') {
+            error.value = `${image.name} 压缩失败且超过上限，请换图后重试`
+            busy.value = false
+            return
+          }
+        }
+      }
+      if (image.kind !== 'video' && file.size > limit) {
+        error.value = `${image.name} 超过 ${mode === 'photo' ? '10MB' : '20MB'} 上限，请换图或改画质`
+        busy.value = false
+        return
+      }
+      payloads.push({ file, mime })
+    }
+
     const chosen = draftState.images[coverIndex.value]
     // 封面必须提交 Base64 data URL：这里按导入的原件重新生成一次 400px 缩略图。
     const cover = chosen !== undefined ? await makeCoverFromMedia(chosen.file) : null
@@ -161,11 +202,14 @@ async function publish(): Promise<void> {
       cover_thumbnail: cover !== null ? cover.dataUrl : '',
       cover_sort_order: chosen !== undefined ? coverIndex.value + 1 : 0,
       publish_intent: draftState.meta.publishIntent === 'auto' ? 'auto' : undefined,
+      // 与工作台同口径：进入压缩阶段的项数即压缩计数，历史任务不受影响。
+      compressed_count: draftState.images.length,
       tags: splitTags(draftState.meta.tags),
     })
     postID = created.id
     for (const [index, image] of draftState.images.entries()) {
-      const uploaded = await uploadImage(postID, index + 1, image.file, image.file.type, 0)
+      const payload = payloads[index]
+      const uploaded = await uploadImage(postID, index + 1, payload.file, payload.mime, 0)
       // 小图在导入时已生成，随原件一起回存；失败只当缓存缺失，不影响存图与发布。
       if (image.thumbBlob !== undefined && uploaded.media_version !== '') {
         await uploadThumb(postID, index + 1, uploaded.media_version, image.thumbBlob).catch(() => undefined)
