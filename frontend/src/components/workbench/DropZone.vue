@@ -91,6 +91,7 @@ async function onDrop(event: DragEvent): Promise<void> {
     @drop.prevent="onDrop"
   >
     <p class="text-xs text-muted">拖入更多图片或压缩包，会追加到当前列表</p>
+    <p class="mt-0.5 text-[11px] text-muted">「选择图片 / 视频」时可一并选 info.txt / meta.txt / readme.txt，自动预填标题与说明</p>
     <div class="flex items-center gap-1.5">
       <button
         type="button"
@@ -119,7 +120,7 @@ async function onDrop(event: DragEvent): Promise<void> {
     </div>
     <input ref="zipInput" type="file" accept=".zip,application/zip" class="hidden" @change="takeZip" />
     <input ref="folderInput" type="file" multiple class="hidden" @change="takeImages" />
-    <input ref="imageInput" type="file" accept="image/*,video/mp4,.mp4" multiple class="hidden" @change="takeImages" />
+    <input ref="imageInput" type="file" accept="image/*,video/mp4,.mp4,.txt,text/plain" multiple class="hidden" @change="takeImages" />
   </section>
 
   <section
@@ -138,6 +139,7 @@ async function onDrop(event: DragEvent): Promise<void> {
     </div>
     <p class="mt-3 text-sm font-medium">把 ZIP、文件夹、图片或 MP4 短视频拖到这里</p>
     <p class="mt-1 text-xs text-muted">拖入 ZIP、整个文件夹或一组图片，在浏览器本地完成排序与压图，不占服务器算力</p>
+    <p class="mt-1 text-xs text-muted">选择图片 / 文件夹时可一并带上 info.txt，自动预填标题、说明、标签与作者</p>
 
     <div class="mt-4 flex flex-wrap items-center justify-center gap-2">
       <button
@@ -172,6 +174,6 @@ async function onDrop(event: DragEvent): Promise<void> {
 
     <input ref="zipInput" type="file" accept=".zip,application/zip" class="hidden" @change="takeZip" />
     <input ref="folderInput" type="file" multiple class="hidden" @change="takeImages" />
-    <input ref="imageInput" type="file" accept="image/*,video/mp4,.mp4" multiple class="hidden" @change="takeImages" />
+    <input ref="imageInput" type="file" accept="image/*,video/mp4,.mp4,.txt,text/plain" multiple class="hidden" @change="takeImages" />
   </section>
 </template>
