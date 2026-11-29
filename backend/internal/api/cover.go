@@ -174,6 +174,17 @@ func adminMediaHandler(deps Deps) gin.HandlerFunc {
 		}
 
 		stream, err := deps.Streams.OpenStream(c.Request.Context(), image.RemoteFileID)
+		// 全局 Bot 读不到时按逐图来源再试一次：换过 Bot 或跨 Bot 接管的图只有原 Bot 能读。
+		if errors.Is(err, storage.ErrFileUnavailable) && deps.ResolveImage != nil {
+			if public, lookupErr := deps.Posts.PublicImageByOrder(c.Request.Context(), postID, sortOrder); lookupErr == nil {
+				if source, ok := deps.ResolveImage(c.Request.Context(), public); ok {
+					if resolved, openErr := source.Provider.OpenStream(c.Request.Context(), source.FileID); openErr == nil {
+						stream = resolved
+						err = nil
+					}
+				}
+			}
+		}
 		switch {
 		case errors.Is(err, storage.ErrFileUnavailable):
 			c.JSON(http.StatusNotFound, gin.H{"error": "媒体不存在"})

@@ -48,6 +48,15 @@ test('详情页是 1240 版心的非对称双栏，含进度与危险区', () =>
   assert.equal(bar.includes('-m-2'), false, '媒体操作按钮不用负外边距，相邻热区不再重叠')
   assert.ok(view.includes('sm:h-7 sm:w-7'), '桌面操作按钮收紧')
   assert.ok(view.includes('imageShareUrl'), '单图链接沿用公开条件')
+  // 缩略图缺失时回源生成，视频与大图等点开预览再取。
+  assert.ok(view.includes('function rebuildThumb'), '冷缓存回源生成小图')
+  assert.ok(view.includes('uploadThumb(postId.value, image.sort_order, image.media_version'), '生成后按内容版本回存')
+  assert.ok(view.includes('THUMB_AUTO_REBUILD_BYTES = 8 << 20'), '大图不自动回源')
+  assert.ok(view.includes('第 {{ image.sort_order }} 张 · 点开查看'), '视频与大图提示点开查看')
+  // 长说明强制断行且默认全文展示。
+  assert.ok(view.includes('[overflow-wrap:anywhere] break-words'), '长 URL 与连续字符强制折行')
+  assert.ok(view.includes('min-w-0 [overflow-wrap:anywhere]'), '说明容器可收缩')
+  assert.equal(view.includes('line-clamp-6'), false, '本批默认全文展示，不做折叠')
   assert.equal(view.includes('TODO'), false, '不留下待办字样')
 })
 

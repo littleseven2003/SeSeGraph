@@ -135,6 +135,9 @@ const coverId = ref('')
 const working = ref(false)
 // 提交锁覆盖「压缩 + 建任务 + 上传」整段，阻止双击与中途换策略。
 const submitting = ref(false)
+// publishAuto 决定主按钮的意图：自动发布或只存图集，默认按推荐自动发布。
+const publishAuto = ref(true)
+const primaryLabel = computed(() => (publishAuto.value ? '上传并发布' : '仅存图'))
 const message = ref('')
 const metaText = ref('')
 const metaSource = ref('')
@@ -1345,6 +1348,11 @@ async function goDraft(): Promise<void> {
   void router.push('/draft')
 }
 
+// submitFromWorkbench 在工作台一步提交：按所选发布方式走现有提交锁与补传逻辑。
+async function submitFromWorkbench(): Promise<void> {
+  await publish(publishAuto.value ? 'auto' : 'manual')
+}
+
 // 建任务：已存在任务或上次未完成任务时复用，避免重复建帖。
 async function ensureTask(intent: 'auto' | 'manual', routeRound = initSeq): Promise<number | null> {
   if (postId.value > 0) {
@@ -1636,6 +1644,7 @@ onBeforeUnmount(() => {
             />
 
             <MetaPanel
+              class="lg:hidden"
               v-model="draft"
               :meta-text="metaText"
               :meta-source="metaSource"
@@ -1672,6 +1681,31 @@ onBeforeUnmount(() => {
 
             <div class="rounded-2xl bg-surface px-3 py-3 shadow-[0_1px_0_0_rgba(27,26,23,0.05)] lg:hidden">
               <ModeSwitch :mode="mode" :auto-compress="autoCompress" :disabled="!ready || locked" @select="setMode" @toggle-compress="onAutoCompress" />
+              <div class="mt-3 border-t border-line pt-3">
+                <p class="text-xs font-medium text-muted">发布方式</p>
+                <div class="mt-1.5 grid grid-cols-2 gap-1.5" role="group" aria-label="发布方式">
+                  <button
+                    type="button"
+                    class="h-10 rounded-lg border px-2 text-xs font-medium transition"
+                    :class="publishAuto ? 'border-brand bg-brand-soft text-ink' : 'border-line bg-surface text-muted hover:bg-canvas'"
+                    :aria-pressed="publishAuto"
+                    :disabled="postId > 0 || submitting"
+                    @click="publishAuto = true"
+                  >
+                    上传后自动发布
+                  </button>
+                  <button
+                    type="button"
+                    class="h-10 rounded-lg border px-2 text-xs font-medium transition"
+                    :class="!publishAuto ? 'border-brand bg-brand-soft text-ink' : 'border-line bg-surface text-muted hover:bg-canvas'"
+                    :aria-pressed="!publishAuto"
+                    :disabled="postId > 0 || submitting"
+                    @click="publishAuto = false"
+                  >
+                    仅存图集
+                  </button>
+                </div>
+              </div>
             </div>
 
             <ImageGrid
@@ -1729,7 +1763,45 @@ onBeforeUnmount(() => {
               </section>
 
               <section class="rounded-2xl bg-surface p-3.5 shadow-[0_1px_0_0_rgba(27,26,23,0.05)]">
+                <MetaPanel
+                  v-model="draft"
+                  :meta-text="metaText"
+                  :meta-source="metaSource"
+                  :parse-default="metaParseMode"
+                  :disabled="locked"
+                  @error="pushError"
+                />
+              </section>
+
+              <section class="rounded-2xl bg-surface p-3.5 shadow-[0_1px_0_0_rgba(27,26,23,0.05)]">
                 <ModeSwitch :mode="mode" :auto-compress="autoCompress" :disabled="!ready || locked" @select="setMode" @toggle-compress="onAutoCompress" />
+
+                <div class="mt-3 border-t border-line pt-3">
+                  <p class="text-xs font-medium text-muted">发布方式</p>
+                  <div class="mt-1.5 grid grid-cols-2 gap-1.5" role="group" aria-label="发布方式">
+                    <button
+                      type="button"
+                      class="h-10 rounded-lg border px-2 text-xs font-medium transition"
+                      :class="publishAuto ? 'border-brand bg-brand-soft text-ink' : 'border-line bg-surface text-muted hover:bg-canvas'"
+                      :aria-pressed="publishAuto"
+                      :disabled="postId > 0 || submitting"
+                      @click="publishAuto = true"
+                    >
+                      上传后自动发布
+                    </button>
+                    <button
+                      type="button"
+                      class="h-10 rounded-lg border px-2 text-xs font-medium transition"
+                      :class="!publishAuto ? 'border-brand bg-brand-soft text-ink' : 'border-line bg-surface text-muted hover:bg-canvas'"
+                      :aria-pressed="!publishAuto"
+                      :disabled="postId > 0 || submitting"
+                      @click="publishAuto = false"
+                    >
+                      仅存图集
+                    </button>
+                  </div>
+                  <p v-if="postId > 0" class="mt-1 text-[11px] leading-relaxed text-muted">已建任务沿用建单时的发布授权。</p>
+                </div>
 
                 <div class="mt-3 border-t border-line pt-3">
                   <p class="tnum text-sm font-medium">
@@ -1745,9 +1817,17 @@ onBeforeUnmount(() => {
                     type="button"
                     class="h-11 w-full rounded-xl bg-brand px-4 text-sm font-medium text-brand-ink transition hover:bg-brand-strong disabled:opacity-60"
                     :disabled="busy || working || tiles.length === 0"
+                    @click="submitFromWorkbench"
+                  >
+                    {{ postId > 0 ? '继续上传' : primaryLabel }}
+                  </button>
+                  <button
+                    type="button"
+                    class="h-9 w-full rounded-xl px-3 text-xs font-medium text-muted transition hover:bg-canvas hover:text-ink disabled:opacity-50"
+                    :disabled="busy || working || tiles.length === 0"
                     @click="goDraft"
                   >
-                    继续编辑
+                    继续编辑（草稿页）
                   </button>
                   <button
                     v-if="finished"
@@ -1802,9 +1882,17 @@ onBeforeUnmount(() => {
               type="button"
               class="h-11 shrink-0 rounded-xl bg-brand px-4 text-sm font-medium text-brand-ink transition hover:bg-brand-strong disabled:opacity-60"
               :disabled="busy || working || tiles.length === 0"
+              @click="submitFromWorkbench"
+            >
+              {{ postId > 0 ? '继续上传' : primaryLabel }}
+            </button>
+            <button
+              type="button"
+              class="h-9 shrink-0 rounded-xl px-2 text-xs font-medium text-muted transition hover:bg-canvas hover:text-ink disabled:opacity-50"
+              :disabled="busy || working || tiles.length === 0"
               @click="goDraft"
             >
-              继续编辑
+              编辑
             </button>
           </div>
         </div>

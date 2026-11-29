@@ -22,6 +22,19 @@ test('四阶段进度卡不依赖已选图片，刷新后可继续发布或重�
   assert.ok(meta < images, '元信息排在图片之前')
 })
 
+test('元信息与发布配置都收进右栏，手机顺排在媒体区下方', () => {
+  const aside = source.indexOf('<aside class="hidden lg:sticky')
+  assert.ok(aside > 0, '桌面右栏存在')
+  const asideMeta = source.indexOf('<MetaPanel', aside)
+  assert.ok(asideMeta > 0, '右栏包含元信息面板')
+  assert.ok(source.includes('class="lg:hidden"\n              v-model="draft"'), '左栏元信息在桌面隐藏')
+  assert.ok(source.includes('aria-label="发布方式"'), '发布方式可切换')
+  assert.ok(source.includes('上传后自动发布') && source.includes('仅存图集'), '两种发布方式文案')
+  assert.ok(source.includes("postId > 0 ? '继续上传' : primaryLabel"), '已建任务显示继续上传')
+  const mobileBar = source.indexOf('sticky bottom-0 z-30')
+  assert.ok(source.indexOf('@click="submitFromWorkbench"', mobileBar) > 0, '手机底栏也是一键提交')
+})
+
 test('桌面右栏用栏位自身吸顶，长列表滚动时仍可操作', () => {
   assert.ok(source.includes('lg:sticky lg:top-[76px]'), '吸顶要挂在栅格项（aside）上')
   assert.equal(source.includes('<div class="sticky top-[76px] space-y-3">'), false, '内容高度撑不满时，内层吸顶不会生效')
@@ -81,7 +94,11 @@ test('空态不显示数量与清空，续传提示已移到任务页', () => {
 test('导入完成后交接给草稿页，提交不再留在导入页', () => {
   assert.ok(source.includes('startDraft(tiles.value.map'), '把小图与元信息交给草稿页')
   assert.ok(source.includes("void router.push('/draft')"), '交接后跳到草稿页')
-  assert.ok(source.includes('@click="goDraft"'), '导入页主按钮是继续编辑')
+  // 主按钮改为工作台内一键提交；草稿页降级为次级入口。
+  assert.ok(source.includes('@click="submitFromWorkbench"'), '导入页主按钮一键提交')
+  assert.ok(source.includes("publishAuto.value ? '上传并发布' : '仅存图'"), '主按钮文案随发布方式切换')
+  assert.ok(source.includes("await publish(publishAuto.value ? 'auto' : 'manual')"), '提交按所选发布方式传意图')
+  assert.ok(source.includes('@click="goDraft"'), '继续编辑保留为次级入口')
   assert.equal(source.includes('仅存图（稍后手动发布）'), false, '导入页不再提供仅存图')
   assert.equal(source.includes('{{ submitLabel }}'), false, '导入页不再渲染提交按钮')
   assert.equal(source.includes("publish(newDraft ? 'auto' : 'manual')"), false, '提交入口已移到草稿页')

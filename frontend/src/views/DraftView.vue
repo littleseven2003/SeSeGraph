@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router'
 import AppHeader from '../components/AppHeader.vue'
 import MetaPanel from '../components/workbench/MetaPanel.vue'
 import { ApiError } from '../api/client.ts'
-import { commitPost, createPost, uploadImage } from '../api/posts.ts'
+import { commitPost, createPost, uploadImage, uploadThumb } from '../api/posts.ts'
 import { splitTags, type PostMeta } from '../utils/meta.ts'
 import { makeCoverFromMedia } from '../utils/cover.ts'
 import { TOUCH_REVEAL_MS } from '../utils/gallery.ts'
@@ -165,7 +165,11 @@ async function publish(): Promise<void> {
     })
     postID = created.id
     for (const [index, image] of draftState.images.entries()) {
-      await uploadImage(postID, index + 1, image.file, image.file.type, 0)
+      const uploaded = await uploadImage(postID, index + 1, image.file, image.file.type, 0)
+      // 小图在导入时已生成，随原件一起回存；失败只当缓存缺失，不影响存图与发布。
+      if (image.thumbBlob !== undefined && uploaded.media_version !== '') {
+        await uploadThumb(postID, index + 1, uploaded.media_version, image.thumbBlob).catch(() => undefined)
+      }
       progress.value = { done: index + 1, total: draftState.images.length }
     }
     await commitPost(postID)

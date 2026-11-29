@@ -499,6 +499,27 @@ func (r *Repository) PublicImage(ctx context.Context, shortCode string) (*Public
 	return image, nil
 }
 
+// PublicImageByOrder 按帖子与序号读出读图网关需要的来源信息，供管理员读源复用逐图选源。
+// 不做公开条件过滤：管理员在未公开或已撤回的帖子上也要能读到自己的媒体。
+func (r *Repository) PublicImageByOrder(ctx context.Context, postID int64, sortOrder int) (*PublicImage, error) {
+	image := &PublicImage{}
+	err := r.handle.QueryRowContext(ctx,
+		`SELECT i.id, i.post_id, i.remote_file_id, i.mime_type, p.upload_mode,
+		        i.source_bot_id, i.source_chat_id, i.remote_message_id
+		 FROM post_images i JOIN posts p ON p.id = i.post_id
+		 WHERE i.post_id = ? AND i.sort_order = ? AND i.status = ? AND i.remote_file_id <> ''`,
+		postID, sortOrder, ImageStatusStored,
+	).Scan(&image.ImageID, &image.PostID, &image.RemoteFileID, &image.MIMEType, &image.UploadMode,
+		&image.SourceBotID, &image.SourceChatID, &image.SourceMessageID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, errors.New("读取图片记录失败")
+	}
+	return image, nil
+}
+
 // RequestPublish 由管理员确认发布：标记公开并把发布任务置为待处理。
 // 只有图片全部存图的帖子才能发布，旧版存图任务必须显式调用。
 func (r *Repository) RequestPublish(ctx context.Context, postID int64) error {

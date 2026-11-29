@@ -11,7 +11,8 @@ import {
   updatePost,
   type PostDetail,
 } from '../api/gallery.ts'
-import { changeCover, fetchProgress, thumbPath, type ServerProgress } from '../api/posts.ts'
+import { changeCover, fetchMediaBlob, fetchProgress, thumbPath, uploadThumb, type ServerProgress } from '../api/posts.ts'
+import { THUMB_MAX_PIXELS, renderThumb } from '../utils/thumbs.ts'
 import { ApiError } from '../api/client.ts'
 import { copyText } from '../utils/clipboard.ts'
 import { formatPublishedAt, formatPublishedDate, imageShareUrl, postShareUrl, readShareTemplate, renderShareText, statusLabel } from '../utils/gallery.ts'
@@ -39,11 +40,69 @@ const revealed = ref(new Set<number>())
 const lightbox = ref<number | null>(null)
 // 读取失败的缩略图按序号记下来，用占位块替代破图图标。
 const failedThumbs = ref<Set<number>>(new Set())
+// 服务端还没有小图时（例如旧任务只传了原件）在浏览器内回源生成，先显示本地对象地址。
+const localThumbs = ref<Map<number, string>>(new Map())
+const rebuilding = new Set<number>()
+// 视频与超过 8MB 的原图不自动回源：等用户点开预览再取，避免打开详情就拉大文件。
+const pendingPreview = ref<Set<number>>(new Set())
+const THUMB_AUTO_REBUILD_BYTES = 8 << 20
+
+function autoRebuildable(image: { mime_type: string; file_size: number }): boolean {
+  return !image.mime_type.startsWith('video/') && image.file_size <= THUMB_AUTO_REBUILD_BYTES
+}
+
+function markPendingPreview(sortOrder: number): void {
+  const next = new Set(pendingPreview.value)
+  next.add(sortOrder)
+  pendingPreview.value = next
+}
 
 function markThumbFailed(sortOrder: number): void {
   const next = new Set(failedThumbs.value)
   next.add(sortOrder)
   failedThumbs.value = next
+}
+
+// onThumbError 处理缩略图 404：先尝试回源生成一次，仍失败才落到占位块。
+function onThumbError(image: { sort_order: number; media_version: string; mime_type: string; file_size: number }): void {
+  if (image.sort_order <= 0) return
+  if (localThumbs.value.has(image.sort_order)) {
+    markThumbFailed(image.sort_order)
+    return
+  }
+  if (!autoRebuildable(image)) {
+    markPendingPreview(image.sort_order)
+    return
+  }
+  void rebuildThumb(image)
+}
+
+// rebuildThumb 读原件、生成 512px 小图并回存；成功后用本地地址替换破图。
+async function rebuildThumb(image: { sort_order: number; media_version: string }): Promise<void> {
+  if (rebuilding.has(image.sort_order) || disposed) return
+  rebuilding.add(image.sort_order)
+  try {
+    const media = await fetchMediaBlob(postId.value, image.sort_order)
+    const thumb = await renderThumb(media, THUMB_MAX_PIXELS)
+    const url = URL.createObjectURL(thumb)
+    const next = new Map(localThumbs.value)
+    next.set(image.sort_order, url)
+    localThumbs.value = next
+    if (image.media_version !== '') {
+      await uploadThumb(postId.value, image.sort_order, image.media_version, thumb).catch(() => undefined)
+    }
+    const failed = new Set(failedThumbs.value)
+    failed.delete(image.sort_order)
+    failedThumbs.value = failed
+  } catch {
+    markThumbFailed(image.sort_order)
+  } finally {
+    rebuilding.delete(image.sort_order)
+  }
+}
+
+function thumbSrc(image: { sort_order: number; media_version: string }): string {
+  return localThumbs.value.get(image.sort_order) ?? thumbUrl(image)
 }
 const confirmDelete = ref(false)
 
@@ -307,6 +366,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true
+  for (const url of localThumbs.value.values()) URL.revokeObjectURL(url)
   if (pollTimer !== null) clearInterval(pollTimer)
 })
 </script>
@@ -370,14 +430,24 @@ onBeforeUnmount(() => {
                 <div class="group relative overflow-hidden rounded-lg border border-line bg-canvas">
                   <button type="button" class="relative block aspect-[3/2] w-full sm:aspect-[4/3]" :aria-label="`预览第 ${image.sort_order} 张`" @click="openLightbox(image.sort_order)">
                     <img
-                      v-if="thumbUrl(image) !== '' && !failedThumbs.has(image.sort_order)"
-                      :src="thumbUrl(image)"
+                      v-if="!failedThumbs.has(image.sort_order) && !pendingPreview.has(image.sort_order)"
+                      :src="thumbSrc(image)"
                       :alt="`第 ${image.sort_order} 张`"
                       class="h-full w-full object-cover transition"
                       :class="masked(image.sort_order) ? 'scale-105 blur-xl' : 'blur-0'"
                       loading="lazy"
-                      @error="markThumbFailed(image.sort_order)"
+                      @error="onThumbError(image)"
                     />
+                    <span
+                      v-else-if="pendingPreview.has(image.sort_order)"
+                      class="flex h-full w-full flex-col items-center justify-center gap-1 bg-canvas px-2 text-center text-[11px] leading-tight text-muted"
+                    >
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" class="h-5 w-5" aria-hidden="true">
+                        <path d="M2.5 12S6 6.5 12 6.5 21.5 12 21.5 12 18 17.5 12 17.5 2.5 12 2.5 12Z" stroke-linecap="round" />
+                        <circle cx="12" cy="12" r="2.6" />
+                      </svg>
+                      第 {{ image.sort_order }} 张 · 点开查看
+                    </span>
                     <span
                       v-else-if="failedThumbs.has(image.sort_order)"
                       class="flex h-full w-full flex-col items-center justify-center gap-1 bg-canvas px-2 text-center text-[11px] leading-tight text-muted"
@@ -433,7 +503,7 @@ onBeforeUnmount(() => {
             </div>
 
             <template v-if="!editing">
-              <dl class="mt-3 grid grid-cols-2 gap-2">
+              <dl class="mt-3 grid min-w-0 grid-cols-2 gap-2">
                 <div class="rounded-xl bg-canvas px-3 py-2">
                   <dt class="text-[11px] text-muted">张数</dt>
                   <dd class="mt-0.5 tnum text-sm">{{ detail.image_count }}</dd>
@@ -479,7 +549,9 @@ onBeforeUnmount(() => {
                 </div>
                 <div class="border-t border-line/70 pt-2">
                   <dt class="text-xs text-muted">说明</dt>
-                  <dd class="mt-1 whitespace-pre-wrap text-xs leading-relaxed">{{ detail.description === '' ? '暂无说明' : detail.description }}</dd>
+                  <dd class="mt-1 min-w-0 [overflow-wrap:anywhere] break-words whitespace-pre-wrap text-xs leading-relaxed">
+                    {{ detail.description === '' ? '暂无说明' : detail.description }}
+                  </dd>
                 </div>
               </dl>
             </template>

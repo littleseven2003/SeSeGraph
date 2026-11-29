@@ -234,3 +234,38 @@ func TestAdminMediaStreamsStoredFile(t *testing.T) {
 		t.Errorf("媒体正文 = %q", rec.Body.String())
 	}
 }
+
+// TestAdminMediaFallsBackToPerImageSource 验证全局 Bot 读不到时按逐图来源再试一次：
+// 换过 Bot 或跨 Bot 接管的图只有原 Bot 能读，管理员预览不该因此失败。
+func TestAdminMediaFallsBackToPerImageSource(t *testing.T) {
+	broken := &fakeStreamProvider{}
+	broken.open = func(context.Context, string) (storage.Stream, error) {
+		return storage.Stream{}, storage.ErrFileUnavailable
+	}
+	resolved := &fakeStreamProvider{}
+	resolved.open = func(_ context.Context, fileID string) (storage.Stream, error) {
+		if fileID != "ref-file-1" {
+			return storage.Stream{}, storage.ErrFileUnavailable
+		}
+		return storage.Stream{Body: io.NopCloser(strings.NewReader("resolved-bytes")), ContentType: "image/jpeg", Size: 14}, nil
+	}
+	env := newTestEnvWith(t, testSetupToken, func(deps *Deps, _ *sql.DB) {
+		deps.Streams = broken
+		deps.ResolveImage = func(context.Context, *posts.PublicImage) (ImageSource, bool) {
+			return ImageSource{Provider: resolved, FileID: "ref-file-1", BotID: 11}, true
+		}
+	})
+	cookie := env.setup(t)
+	postID := mediaPost(t, env, []string{"image/jpeg"}, false)
+
+	rec := env.do(t, http.MethodGet, fmt.Sprintf("/api/posts/%d/media/1", postID), "", cookie)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("逐图来源兜底后状态码 = %d，响应: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != "resolved-bytes" {
+		t.Errorf("媒体正文 = %q，期望来自逐图来源", rec.Body.String())
+	}
+	if resolved.callCount() != 1 {
+		t.Errorf("逐图来源调用次数 = %d，期望 1", resolved.callCount())
+	}
+}
