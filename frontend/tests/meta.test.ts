@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseMetaText, prefillFromMeta, splitTags } from '../src/utils/meta.ts'
+import { isMetaFileName, parseMetaText, pickMetaFileIndex, prefillFromMeta, splitTags } from '../src/utils/meta.ts'
 
 test('首行标题模式：首行标题、其余为说明', () => {
   const meta = parseMetaText('夏日海边写真\n第一段说明\n第二段说明', 'first-line')
@@ -56,4 +56,50 @@ test('工作台按设置解析方式预填导入内容', () => {
   const firstLine = prefillFromMeta(text, 'first-line')
   assert.equal(firstLine.title, '标题: 键值标题')
   assert.notEqual(firstLine.title, keyValue.title)
+})
+
+const META_NAMES = ['info.txt', 'meta.txt', 'readme.txt']
+
+test('文件夹入口按 metaNames 顺序挑出元信息文件（键值模式预填）', () => {
+  const files = [{ name: '旅行/照片1.jpg' }, { name: '旅行/照片2.png' }, { name: '旅行/INFO.TXT' }]
+  const index = pickMetaFileIndex(files, META_NAMES)
+  assert.equal(index, 2, '大小写不敏感，命中子目录里的 info.txt')
+  const text = ['标题：海边旅行', '说明：三天两夜的记录', '标签：海边, 旅行', '作者：小七'].join('\n')
+  const meta = prefillFromMeta(text, 'key-value')
+  assert.equal(meta.title, '海边旅行')
+  assert.equal(meta.description, '三天两夜的记录')
+  assert.deepEqual(meta.tags, ['海边', '旅行'])
+  assert.equal(meta.author, '小七')
+})
+
+test('文件夹入口首行模式预填：无匹配键时首行当标题', () => {
+  const files = [{ name: '相册/封面.jpg' }, { name: '相册/info.txt' }]
+  const index = pickMetaFileIndex(files, META_NAMES)
+  assert.equal(index, 1)
+  const meta = prefillFromMeta('秋日登山\n清晨出发的记录\n山顶合影', 'first-line')
+  assert.equal(meta.title, '秋日登山')
+  assert.equal(meta.description, '清晨出发的记录\n山顶合影')
+})
+
+test('多图入口含 meta.txt 时也能命中', () => {
+  const files = [{ name: 'a.jpg' }, { name: 'b.jpg' }, { name: 'meta.txt' }]
+  assert.equal(pickMetaFileIndex(files, META_NAMES), 2)
+})
+
+test('无元信息文件时返回 -1，不预填', () => {
+  const files = [{ name: 'a.jpg' }, { name: 'b.png' }]
+  assert.equal(pickMetaFileIndex(files, META_NAMES), -1)
+})
+
+test('多个候选按 metaNames 顺序取第一个命中', () => {
+  // 数组里 meta.txt 在前，但 metaNames 里 info.txt 优先，应选 info.txt。
+  const files = [{ name: 'x/meta.txt' }, { name: 'x/info.txt' }]
+  assert.equal(pickMetaFileIndex(files, META_NAMES), 1)
+})
+
+test('元信息文件识别大小写不敏感，普通图片不被误判', () => {
+  assert.equal(isMetaFileName('INFO.TXT', META_NAMES), true)
+  assert.equal(isMetaFileName('子目录/Readme.Txt', META_NAMES), true)
+  assert.equal(isMetaFileName('照片.jpg', META_NAMES), false)
+  assert.equal(isMetaFileName('info.txt.bak', META_NAMES), false)
 })

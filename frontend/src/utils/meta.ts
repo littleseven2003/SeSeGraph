@@ -103,3 +103,28 @@ export function parseMetaText(text: string, mode: ParseMode): PostMeta {
   }
   return parseFirstLine(lines)
 }
+
+// metaBaseName 取路径的基名并转小写：文件夹展开会带子目录，比较时只看文件名。
+function metaBaseName(name: string): string {
+  const normalized = name.replace(/\\/g, '/')
+  const index = normalized.lastIndexOf('/')
+  return (index >= 0 ? normalized.slice(index + 1) : normalized).toLowerCase()
+}
+
+// isMetaFileName 判断某个文件名是否为配置的元信息文件（大小写不敏感）。
+// 文件夹与多图入口据此跳过元信息文件，不把它们当成「格式不支持」。
+export function isMetaFileName(name: string, metaNames: readonly string[]): boolean {
+  const base = metaBaseName(name)
+  return metaNames.some((meta) => meta.toLowerCase() === base)
+}
+
+// pickMetaFileIndex 按 metaNames 顺序返回第一个命中的文件下标，未命中返回 -1。
+// 与 ZIP 入口使用同一套文件名规则，多个候选时以 metaNames 顺序为准。
+export function pickMetaFileIndex(files: readonly { name: string }[], metaNames: readonly string[]): number {
+  for (const meta of metaNames) {
+    const target = meta.toLowerCase()
+    const index = files.findIndex((file) => metaBaseName(file.name) === target)
+    if (index >= 0) return index
+  }
+  return -1
+}

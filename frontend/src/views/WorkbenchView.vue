@@ -63,7 +63,7 @@ import {
   type MediaEvaluation,
   type SelectionTally,
 } from '../utils/media.ts'
-import { prefillFromMeta, type PostMeta } from '../utils/meta.ts'
+import { isMetaFileName, pickMetaFileIndex, prefillFromMeta, type PostMeta } from '../utils/meta.ts'
 import { sortByNaturalName } from '../utils/natural.ts'
 import { isActiveStatus, publishActive } from '../utils/progress.ts'
 import { stageSummary, taskStages } from '../utils/stages.ts'
@@ -964,15 +964,25 @@ async function onImages(files: File[], unread: string[] = []): Promise<void> {
   const replace = snapshot.value !== null && !resuming.value
   const base = quotaUsed(tiles.value.length, replace)
   const entries: { name: string; blob: Blob }[] = []
+  // 文件夹/多图入口同样识别元信息文件：按设置里的文件名（大小写不敏感）匹配，
+  // 多个候选按 metaNames 顺序取第一个命中的，解析交给与 ZIP 相同的 prefillFromMeta。
+  const metaIndex = pickMetaFileIndex(files, metaNames.value)
+  const metaFile = metaIndex >= 0 ? files[metaIndex] : null
   const tally: SelectionTally = { read: files.length + unread.length, added: 0, unread, skipped: [] }
   const skip = (label: string, name: string): void => {
     const group = tally.skipped.find((item) => item.label === label)
     if (group) group.names.push(name)
     else tally.skipped.push({ label, names: [name] })
   }
+  // 元信息文件不计入「格式不支持」的跳过告警，也不计入读取数量。
+  let metaSeen = 0
   working.value = true
   try {
     for (const file of files) {
+      if (isMetaFileName(file.name, metaNames.value)) {
+        metaSeen += 1
+        continue
+      }
       if (base + entries.length >= MAX_IMAGE_COUNT) {
         skip('超出 500 项上限', baseName(file.name))
         continue
@@ -991,6 +1001,7 @@ async function onImages(files: File[], unread: string[] = []): Promise<void> {
       }
       entries.push({ name: baseName(file.name), blob: file })
     }
+    tally.read = Math.max(0, files.length - metaSeen + unread.length)
     if (entries.length === 0) {
       pushError(selectionSummary(tally))
       return
@@ -1011,6 +1022,19 @@ async function onImages(files: File[], unread: string[] = []): Promise<void> {
     applyTiles(appendSelection(tiles.value, sorted, replace))
     restoreOrder()
     void refreshCover()
+    // 命中元信息文件时按设置的模式预填，草稿页与一键提交沿用这份 draft。
+    if (metaFile !== null) {
+      try {
+        const metaTextRaw = await metaFile.text()
+        if (metaTextRaw.trim() !== '') {
+          metaText.value = metaTextRaw
+          metaSource.value = baseName(metaFile.name)
+          draft.value = prefillFromMeta(metaTextRaw, metaParseMode.value)
+        }
+      } catch {
+        // 读不到说明文件时只当没有元信息，不影响图片导入。
+      }
+    }
     const summary = selectionSummary(tally)
     const detail = [summary, ...problems].filter((text) => text !== '')
     if (detail.length > 0) message.value = detail.join('；')

@@ -249,3 +249,14 @@ test('换封面成功时记录服务端真实封面，回滚不会退回更早�
   assert.ok(success.includes('cover_sort_order: tile.sortOrder'), '成功后记录服务端封面')
   assert.ok(success.indexOf('cover_sort_order: tile.sortOrder') < success.indexOf('seq !== coverSelectSeq'), '记录先于代次判断，被取代也要记')
 })
+
+test('文件夹与多图入口复用同一套元信息解析，与 ZIP 一致', () => {
+  const start = source.indexOf('async function onImages')
+  const body = source.slice(start, source.indexOf('function onMove', start))
+  assert.ok(body.includes('pickMetaFileIndex(files, metaNames.value)'), '按 metaNames 顺序挑元信息文件')
+  assert.ok(body.includes('isMetaFileName(file.name, metaNames.value)'), '元信息文件单独识别并跳过格式告警')
+  assert.ok(body.includes('prefillFromMeta(metaTextRaw, metaParseMode.value)'), '复用与 ZIP 相同的解析函数')
+  // 元信息跳过必须先于格式检查，才不会把 txt 当「格式不支持」。
+  assert.ok(body.indexOf('isMetaFileName(file.name, metaNames.value)') < body.indexOf('checkImportFile('), '先跳过元信息再做格式校验')
+  assert.ok(body.includes('draft.value = prefillFromMeta'), '预填写回 draft，供草稿页与一键提交沿用')
+})
