@@ -491,3 +491,49 @@ test('大图集 35 张串行回源：峰值 1，超出上限按序淘汰并回�
   assert.equal(evicted.length, 11, '35 张淘汰最早 11 项')
   assert.deepEqual(evicted, Array.from({ length: 11 }, (_, index) => index + 1), '按请求顺序淘汰')
 })
+
+test('单项失败达到上限后不再重复回源，避免 404 兜底反复拉原件', async () => {
+  let calls = 0
+  const failed: number[] = []
+  const queue = new ThumbQueue(async () => {
+    calls += 1
+    throw new Error('回存失败')
+  }, {
+    createUrl: () => 'blob:x',
+    revokeUrl: () => undefined,
+    onFail: (order) => failed.push(order),
+    maxAttempts: 2,
+  })
+  // 模拟界面被服务端 404 触发多次 request 同一下载项。
+  for (let round = 0; round < 6; round += 1) {
+    queue.request(1)
+    await new Promise((resolve) => setTimeout(resolve, 12))
+  }
+  assert.equal(calls, 2, '同一项最多尝试 maxAttempts 次')
+  assert.equal(queue.size, 0, '失败项不进入缓存')
+  assert.equal(failed.length, 2, '每次尝试都通知界面结束加载态')
+})
+
+test('卡住的解码由 withTimeout 兜底后队列继续处理下一项', async () => {
+  const stored: number[] = []
+  const failed: number[] = []
+  const queue = new ThumbQueue(async (order) => {
+    if (order === 1) {
+      // 模拟 createImageBitmap 永不返回：外层 withTimeout 到点拒绝。
+      await withTimeout(new Promise<never>(() => {}), 20, '解码超时')
+    }
+    return new Blob([String(order)])
+  }, {
+    createUrl: () => 'blob:' + String(Math.random()),
+    revokeUrl: () => undefined,
+    onStore: (order) => stored.push(order),
+    onFail: (order) => failed.push(order),
+  })
+  queue.request(1)
+  queue.request(2)
+  for (let tick = 0; tick < 40 && !queue.has(2); tick += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  assert.deepEqual(failed, [1], '卡住的解码按失败处理')
+  assert.deepEqual(stored, [2], '队列不卡住，继续处理下一项')
+})

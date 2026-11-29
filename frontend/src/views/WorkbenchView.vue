@@ -1328,14 +1328,20 @@ async function goDraft(): Promise<void> {
   } finally {
     handingOff.value = false
   }
-  startDraft(tiles.value.map((tile) => ({
-    key: tile.id,
-    file: new File([tile.blob], tile.name, { type: tile.mime !== '' ? tile.mime : tile.blob.type }),
-    thumbBlob: tile.thumbBlob,
-    kind: tile.kind === 'video' ? 'video' : 'image',
-    name: tile.name,
-    size: tile.size,
-  })))
+  startDraft(tiles.value.map((tile) => {
+    // 交接原始文件：工作台可能已按当前画质压过一份，草稿页须按最终画质重新决定传哪份，
+    // 否则「省流量压成 WebP 后进草稿切回原图」会把压缩件当成原图上传。
+    const source = tile.sourceBlob ?? tile.blob
+    const sourceMime = tile.sourceMime ?? (tile.mime !== '' ? tile.mime : source.type)
+    return {
+      key: tile.id,
+      file: new File([source], tile.name, { type: sourceMime }),
+      thumbBlob: tile.thumbBlob,
+      kind: tile.kind === 'video' ? 'video' : 'image',
+      name: tile.name,
+      size: tile.sourceSize ?? tile.size,
+    }
+  }))
   draftState.meta = {
     title: draft.value.title,
     description: draft.value.description,

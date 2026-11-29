@@ -176,9 +176,13 @@ interface WaitingTask {
   onAbort: (() => void) | null
 }
 
-// 原媒体的统一截止时间：取流与解码各自封顶，超时立即中断并让出共享额度。
+// 原媒体的统一截止时间：取流、解码、回存各自封顶，超时立即中断并让出共享额度。
 export const MEDIA_FETCH_TIMEOUT_MS = 20_000
 export const THUMB_DECODE_TIMEOUT_MS = 8_000
+// 单张小图回存的服务端截止时间：回存卡住时也要让出串行队列，不拖住后续项。
+export const THUMB_SAVE_TIMEOUT_MS = 15_000
+// 单张下载/回存的失败重试上限：失败到上限后不再被 404 兜底反复拉原件。
+export const THUMB_MAX_ATTEMPTS = 2
 
 export interface MediaReadOptions {
   /** 取流截止时间，超时中断请求而不是干等响应体读完。 */
@@ -263,6 +267,8 @@ export interface ThumbQueueOptions {
   limit?: number
   createUrl?: (blob: Blob) => string
   revokeUrl?: (url: string) => void
+  /** 单张失败后的尝试上限：达到上限后不再被重复请求，避免 404 兜底反复拉原件。 */
+  maxAttempts?: number
   /** 每张缩略图入缓存后回调一次，界面据此刷新行内小图。 */
   onStore?: (order: number) => void
   /** 单张读取失败或超时后回调，界面据此结束加载动画并显示占位。 */
@@ -282,6 +288,10 @@ export class ThumbQueue {
   private readonly onStore: ((order: number) => void) | undefined
   private readonly onFail: ((order: number) => void) | undefined
   private readonly onEvict: ((order: number) => void) | undefined
+  private readonly maxAttempts: number
+  private readonly attempts = new Map<number, number>()
+  // gaveUp 记录已到失败上限的项：后续重复请求直接忽略，避免 404 兜底反复回源。
+  private readonly gaveUp = new Set<number>()
   private readonly waiting: number[] = []
   private current: AbortController | null = null
   private running = false
@@ -293,6 +303,7 @@ export class ThumbQueue {
     this.limit = Math.max(1, options.limit ?? THUMB_CACHE_LIMIT)
     this.createUrl = options.createUrl ?? ((blob) => URL.createObjectURL(blob))
     this.revokeUrl = options.revokeUrl ?? ((url) => URL.revokeObjectURL(url))
+    this.maxAttempts = Math.max(1, options.maxAttempts ?? THUMB_MAX_ATTEMPTS)
     this.onStore = options.onStore
     this.onFail = options.onFail
     this.onEvict = options.onEvict
@@ -321,9 +332,9 @@ export class ThumbQueue {
     return url
   }
 
-  // request 排队取一张；已在缓存或队列中的重复请求会被忽略。
+  // request 排队取一张；已在缓存、队列中或已放弃的项会被忽略。
   request(order: number): void {
-    if (this.disposed || this.cache.has(order) || this.waiting.includes(order)) return
+    if (this.disposed || this.cache.has(order) || this.waiting.includes(order) || this.gaveUp.has(order)) return
     this.waiting.push(order)
     void this.pump()
   }
@@ -334,7 +345,9 @@ export class ThumbQueue {
     try {
       while (!this.disposed && this.waiting.length > 0) {
         const order = this.waiting.shift() as number
-        if (this.cache.has(order)) continue
+        if (this.cache.has(order) || this.gaveUp.has(order)) continue
+        const attempt = (this.attempts.get(order) ?? 0) + 1
+        this.attempts.set(order, attempt)
         const controller = new AbortController()
         this.current = controller
         try {
@@ -342,8 +355,12 @@ export class ThumbQueue {
           const blob = await this.loader(order, controller.signal)
           if (this.disposed || controller.signal.aborted) continue
           this.store(order, blob)
+          // 入缓存成功即清零尝试计数，后续正常命中不再走下载。
+          this.attempts.delete(order)
         } catch {
-          // 单张失败不影响其余项：通知界面结束加载态，调用方可在需要时重试。
+          // 单张失败不影响其余项：通知界面结束加载态。
+          // 达到尝试上限后标记放弃，避免界面的 404 兜底把同一项反复拉原件。
+          if (attempt >= this.maxAttempts) this.gaveUp.add(order)
           if (!this.disposed && !controller.signal.aborted) this.onFail?.(order)
         } finally {
           if (this.current === controller) this.current = null

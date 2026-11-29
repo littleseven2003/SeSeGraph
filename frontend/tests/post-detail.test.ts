@@ -53,21 +53,30 @@ test('详情页是 1240 版心的非对称双栏，含进度与危险区', () =>
   assert.ok(view.includes('limit: 24'), '队列串行执行')
   assert.ok(view.includes('function disposeThumbs'), '切帖释放本地地址与在途请求')
   assert.ok(view.includes('batch.versions.set(image.sort_order, image.media_version)'), '回存使用发起时的内容版本')
-  assert.ok(view.includes('queueGeneration += 1'), '迟到的结果按批次丢弃')
+  assert.ok(view.includes('epoch += 1'), '切帖或刷新按批次作废旧结果')
   assert.ok(view.includes('第 {{ image.sort_order }} 张 · 点开查看'), '视频与大图提示点开查看')
   // 预览按媒体类型渲染，视频用 video 播放。
   assert.ok(view.includes('lightboxIsVideo'), '按类型判断预览组件')
   assert.ok(view.includes('<video'), '视频预览用 video 元素')
   assert.ok(view.includes('function mediaPath'), '预览统一走原媒体地址')
-  // 切帖复位与迟到响应丢弃。
+  // 统一的「帖子实例 + 加载批次」模型：详情、进度、缩略图回写共用同一校验。
   assert.ok(view.includes('function resetPostState'), '切帖复位逐帖状态')
-  assert.ok(view.includes('let loadSeq = 0'), '加载按序号标记')
-  assert.ok(view.includes('if (seq !== loadSeq || postId.value !== targetId) return'), '旧响应一律丢弃')
+  assert.ok(view.includes('interface Batch') && view.includes('function beginBatch'), '统一的批次令牌')
+  assert.ok(view.includes('function batchCurrent'), '同一校验覆盖全部异步回写')
+  assert.ok(view.includes('if (!batchCurrent(batch)) return'), '旧响应一律丢弃')
+  assert.ok(view.includes('const batch = activeBatch') && view.includes('if (!batchCurrent(batch)) return'), '进度轮询按批令牌回写')
+  assert.ok(view.includes('local.version === image.media_version'), '缩略图按媒体版本失效')
   assert.ok(view.includes('revealed.value = new Set()') && view.includes('lightbox.value = null'), '遮罩与弹层随切帖复位')
   // 淘汰后切回版本化服务端地址。
   assert.ok(view.includes('onEvict: (order) =>'), '淘汰时清本地地址')
   assert.ok(view.includes('serverVersions'), '版本化服务端地址回退')
   assert.ok(view.includes('loadThumbWithTimeouts') && view.includes('MEDIA_FETCH_TIMEOUT_MS'), '取流与解码带时限')
+  // 取流、解码、回存三段都有硬时限；回存成功才登记服务端地址，重试有上限。
+  assert.ok(view.includes('THUMB_SAVE_TIMEOUT_MS') && view.includes('withTimeout(uploadThumb'), '回存带截止时间')
+  assert.ok(view.includes('withTimeout(renderThumb'), '解码卡住也能到点让出队列')
+  assert.ok(view.includes('maxAttempts: 2'), '失败重试有上限，不被 404 兜底反复拉原件')
+  const saveBlock = view.slice(view.indexOf('await withTimeout(uploadThumb'), view.indexOf('return thumb', view.indexOf('await withTimeout(uploadThumb')))
+  assert.ok(saveBlock.indexOf('serverVersions.value = new Map(serverVersions.value).set') > 0, '回存成功后才登记服务端地址')
   // 长说明强制断行且默认全文展示。
   assert.ok(view.includes('[overflow-wrap:anywhere] break-words'), '长 URL 与连续字符强制折行')
   assert.ok(view.includes('min-w-0 [overflow-wrap:anywhere]'), '说明容器可收缩')

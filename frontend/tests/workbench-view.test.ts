@@ -93,6 +93,9 @@ test('空态不显示数量与清空，续传提示已移到任务页', () => {
 
 test('导入完成后交接给草稿页，提交不再留在导入页', () => {
   assert.ok(source.includes('startDraft(tiles.value.map'), '把小图与元信息交给草稿页')
+  // 交接原始文件：草稿页按最终画质决定上传哪份，切回原图不会被已压缩件顶替。
+  assert.ok(source.includes('const source = tile.sourceBlob ?? tile.blob'), '交接原始文件而不是已压缩件')
+  assert.ok(source.includes('size: tile.sourceSize ?? tile.size'), '交接原始体积')
   assert.ok(source.includes("void router.push('/draft')"), '交接后跳到草稿页')
   // 主按钮改为工作台内一键提交；草稿页降级为次级入口。
   assert.ok(source.includes('@click="submitFromWorkbench"'), '导入页主按钮一键提交')

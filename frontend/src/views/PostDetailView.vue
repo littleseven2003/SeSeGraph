@@ -12,7 +12,7 @@ import {
   type PostDetail,
 } from '../api/gallery.ts'
 import { changeCover, fetchMediaBlob, fetchProgress, thumbPath, uploadThumb, type ServerProgress } from '../api/posts.ts'
-import { MEDIA_FETCH_TIMEOUT_MS, THUMB_DECODE_TIMEOUT_MS, THUMB_MAX_PIXELS, ThumbQueue, renderThumb } from '../utils/thumbs.ts'
+import { MEDIA_FETCH_TIMEOUT_MS, MediaReadTimeoutError, THUMB_DECODE_TIMEOUT_MS, THUMB_MAX_PIXELS, THUMB_SAVE_TIMEOUT_MS, ThumbQueue, renderThumb, withTimeout } from '../utils/thumbs.ts'
 import { ApiError } from '../api/client.ts'
 import { copyText } from '../utils/clipboard.ts'
 import { formatPublishedAt, formatPublishedDate, imageShareUrl, postShareUrl, readShareTemplate, renderShareText, statusLabel } from '../utils/gallery.ts'
@@ -40,21 +40,45 @@ const revealed = ref(new Set<number>())
 const lightbox = ref<number | null>(null)
 // 读取失败的缩略图按序号记下来，用占位块替代破图图标。
 const failedThumbs = ref<Set<number>>(new Set())
-// 服务端还没有小图时（例如旧任务只传了原件）在浏览器内回源生成，先显示本地对象地址。
-const localThumbs = ref<Map<number, string>>(new Map())
+// 本地回源生成的小图连同内容版本一起记下：版本对不上就不显示旧 blob。
+interface LocalThumb {
+  url: string
+  version: string
+}
+const localThumbs = ref<Map<number, LocalThumb>>(new Map())
 // 视频与超过 8MB 的原图不自动回源：等用户点开预览再取，避免打开详情就拉大文件。
 const pendingPreview = ref<Set<number>>(new Set())
 const THUMB_AUTO_REBUILD_BYTES = 8 << 20
+
+// 统一的「帖子实例 + 加载批次」状态模型：
+// epoch 在切帖与每次重新加载时自增；所有异步回写（详情、进度轮询、缩略图回存）
+// 都先取发起时的批令牌，回写前用同一个 batchCurrent 校验「仍是同一帖、同一批次」，
+// 切帖或刷新一律作废旧批次、取消在途、释放对象地址，不再在每处各加 if 判断。
+let disposed = false
+let epoch = 0
+interface Batch {
+  epoch: number
+  postId: number
+}
+let activeBatch: Batch = { epoch: 0, postId: 0 }
+
+function beginBatch(): Batch {
+  epoch += 1
+  activeBatch = { epoch, postId: postId.value }
+  return activeBatch
+}
+
+function batchCurrent(batch: Batch): boolean {
+  return !disposed && batch.epoch === epoch && batch.postId === postId.value
+}
 
 // 回源队列串行执行：同一时间最多一张原媒体在途，切帖或刷新即作废旧批次。
 interface ThumbBatch {
   queue: ThumbQueue
   versions: Map<number, string>
-  postId: number
-  generation: number
+  batch: Batch
 }
 let thumbBatch: ThumbBatch | null = null
-let queueGeneration = 0
 // 回存成功或服务端已有小图时记录版本，用于淘汰后切回版本化地址。
 const serverVersions = ref<Map<number, string>>(new Map())
 
@@ -74,84 +98,103 @@ function markThumbFailed(sortOrder: number): void {
   failedThumbs.value = next
 }
 
-// disposeThumbs 让旧批次的在途请求与本地地址全部作废，切帖不会串图。
+// disposeThumbs 让旧批次的在途请求与本地地址全部作废，切帖或刷新不会串图。
 function disposeThumbs(): void {
-  queueGeneration += 1
   thumbBatch?.queue.dispose()
   thumbBatch = null
-  for (const url of localThumbs.value.values()) URL.revokeObjectURL(url)
+  for (const entry of localThumbs.value.values()) URL.revokeObjectURL(entry.url)
   localThumbs.value = new Map()
   serverVersions.value = new Map()
 }
 
-// loadThumbWithTimeouts 给取流与解码各自设时限：慢请求会及时放弃并释放队列。
+// loadThumbWithTimeouts 给取流、解码各自设硬时限：慢响应或卡住的解码都会及时放弃并释放队列。
 async function loadThumbWithTimeouts(pinnedPostId: number, order: number, signal: AbortSignal): Promise<Blob> {
   const controller = new AbortController()
   const forward = () => controller.abort()
   signal.addEventListener('abort', forward)
-  const fetchTimer = window.setTimeout(() => controller.abort(), MEDIA_FETCH_TIMEOUT_MS)
   try {
-    const media = await fetchMediaBlob(pinnedPostId, order, controller.signal)
-    window.clearTimeout(fetchTimer)
+    let timedOut = false
+    let media: Blob
+    const fetchTimer = window.setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, MEDIA_FETCH_TIMEOUT_MS)
+    try {
+      media = await fetchMediaBlob(pinnedPostId, order, controller.signal)
+    } catch (cause) {
+      if (timedOut) throw new MediaReadTimeoutError('fetch')
+      throw cause
+    } finally {
+      window.clearTimeout(fetchTimer)
+    }
+    if (signal.aborted) throw new Error('已取消')
+    // 解码用 withTimeout 真正到点拒绝：createImageBitmap 不认中断信号时也能让出队列。
     const decodeTimer = window.setTimeout(() => controller.abort(), THUMB_DECODE_TIMEOUT_MS)
     try {
-      return await renderThumb(media, THUMB_MAX_PIXELS, controller.signal)
+      return await withTimeout(renderThumb(media, THUMB_MAX_PIXELS, controller.signal), THUMB_DECODE_TIMEOUT_MS, '解码超时')
+    } catch (cause) {
+      if (cause instanceof Error && cause.message === '解码超时') throw new MediaReadTimeoutError('decode')
+      throw cause
     } finally {
       window.clearTimeout(decodeTimer)
     }
   } finally {
-    window.clearTimeout(fetchTimer)
     signal.removeEventListener('abort', forward)
   }
 }
 
-// ensureBatch 按当前图集与批次建串行队列；版本表随批次隔离，迟到结果不会写回新帖。
+// ensureBatch 按当前批次建串行队列；版本表随批次隔离，迟到结果不会写回新帖。
 function ensureBatch(): ThumbBatch {
   if (thumbBatch !== null) return thumbBatch
-  const generation = queueGeneration
-  const pinnedPostId = postId.value
+  const batch = activeBatch
+  const pinnedPostId = batch.postId
   if (pinnedPostId <= 0) throw new Error('图集编号无效')
   const versions = new Map<number, string>()
   const queue = new ThumbQueue(async (order, signal) => {
-    if (disposed || generation !== queueGeneration || postId.value !== pinnedPostId) {
-      throw new Error('已切换图集')
-    }
+    if (!batchCurrent(batch)) throw new Error('已切换图集')
     const thumb = await loadThumbWithTimeouts(pinnedPostId, order, signal)
     const version = versions.get(order) ?? ''
-    if (version !== '' && generation === queueGeneration && postId.value === pinnedPostId) {
-      // 回存继续用发起时的图集与内容版本。
-      await uploadThumb(pinnedPostId, order, version, thumb).catch(() => undefined)
-      if (generation === queueGeneration) {
-        serverVersions.value = new Map(serverVersions.value).set(order, version)
+    // 回存成功才登记版本化服务端地址；失败或超时只留本地展示，淘汰后按不可读处理，不反复回源。
+    if (version !== '' && batchCurrent(batch)) {
+      try {
+        await withTimeout(uploadThumb(pinnedPostId, order, version, thumb), THUMB_SAVE_TIMEOUT_MS, '回存超时')
+        if (batchCurrent(batch)) {
+          serverVersions.value = new Map(serverVersions.value).set(order, version)
+        }
+      } catch {
+        // 回存失败：不登记服务端地址，避免淘汰后回退到 404 地址触发重复下载。
       }
     }
     return thumb
   }, {
     limit: 24,
+    maxAttempts: 2,
     onStore: (order) => {
-      if (generation !== queueGeneration) return
+      if (!batchCurrent(batch)) return
       const url = queue.get(order)
       if (url === '') return
+      const version = versions.get(order) ?? ''
       const next = new Map(localThumbs.value)
-      next.set(order, url)
+      next.set(order, { url, version })
       localThumbs.value = next
       const failed = new Set(failedThumbs.value)
       failed.delete(order)
       failedThumbs.value = failed
     },
     onFail: (order) => {
-      if (generation !== queueGeneration) return
+      if (!batchCurrent(batch)) return
       markThumbFailed(order)
     },
     onEvict: (order) => {
-      if (generation !== queueGeneration) return
-      // 淘汰即释放本地地址，界面切回版本化服务端地址，避免引用已释放的 blob。
+      if (!batchCurrent(batch)) return
       const next = new Map(localThumbs.value)
       next.delete(order)
       localThumbs.value = next
+      // 没有服务端副本的项淘汰后不回退到 404 地址（否则会触发重复回源），直接标为不可读。
+      if (!serverVersions.value.has(order)) markThumbFailed(order)
     },
   })
-  thumbBatch = { queue, versions, postId: pinnedPostId, generation }
+  thumbBatch = { queue, versions, batch }
   return thumbBatch
 }
 
@@ -175,10 +218,12 @@ function scheduleThumbs(): void {
   }
 }
 
-// onThumbError 处理服务端小图已被淘汰的 404：按序回源补齐一次。
+// onThumbError 处理服务端小图已被淘汰的 404：按序回源补齐（受队列重试上限约束，不再无限重下）。
 function onThumbError(image: { sort_order: number; media_version: string; mime_type: string; file_size: number }): void {
   if (image.sort_order <= 0) return
-  if (localThumbs.value.has(image.sort_order)) {
+  const local = localThumbs.value.get(image.sort_order)
+  if (local !== undefined && local.version === image.media_version) {
+    // 本地已有同版本小图却仍报错，说明是服务端地址问题：标失败，避免重复回源。
     markThumbFailed(image.sort_order)
     return
   }
@@ -191,11 +236,12 @@ function onThumbError(image: { sort_order: number; media_version: string; mime_t
   batch.queue.request(image.sort_order)
 }
 
+// thumbSrc 按「本地同版本小图 → 版本化服务端地址 → 详情自带地址」优先，版本不符的旧 blob 不显示。
 function thumbSrc(image: { sort_order: number; media_version: string; thumb_url: string }): string {
-  const local = localThumbs.value.get(image.sort_order) ?? ''
-  if (local !== '') return local
+  const local = localThumbs.value.get(image.sort_order)
+  if (local !== undefined && local.version === image.media_version) return local.url
   const version = serverVersions.value.get(image.sort_order) ?? ''
-  if (version !== '') {
+  if (version !== '' && version === image.media_version) {
     return `/api/posts/${String(postId.value)}/media/${String(image.sort_order)}/thumb?v=${encodeURIComponent(version)}`
   }
   return image.thumb_url !== '' ? thumbUrl(image) : ''
@@ -215,7 +261,6 @@ const lightboxIsVideo = computed(() => (lightboxImage.value?.mime_type ?? '').st
 const confirmDelete = ref(false)
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
-let disposed = false
 
 const badge = computed(() =>
   detail.value === null ? { label: '', tone: 'idle' } : statusLabel(detail.value.status, detail.value.publish_state, detail.value.disabled),
@@ -296,12 +341,10 @@ function messageOf(cause: unknown): string {
   return '网络异常，请稍后重试'
 }
 
-// loadSeq 标记每次加载：切帖或快速连续切帖时，旧响应一律丢弃。
-let loadSeq = 0
-
 // resetPostState 切帖时复位全部逐帖状态：失败标记、遮罩、弹层与本地小图都不带到下一帖。
+// 同时自增 epoch，让旧帖晚到的详情、进度与缩略图回写全部作废。
 function resetPostState(): void {
-  loadSeq += 1
+  epoch += 1
   if (pollTimer !== null) {
     clearInterval(pollTimer)
     pollTimer = null
@@ -323,7 +366,12 @@ function resetPostState(): void {
 
 async function load(): Promise<void> {
   const targetId = postId.value
-  const seq = ++loadSeq
+  // 重新加载（含同帖刷新）都开启新批次：旧详情、旧进度与旧小图一并作废，
+  // 拿到新 media_version 时不会继续显示上一版的 blob。
+  disposeThumbs()
+  failedThumbs.value = new Set()
+  pendingPreview.value = new Set()
+  const batch = beginBatch()
   loading.value = true
   error.value = ''
   try {
@@ -332,7 +380,7 @@ async function load(): Promise<void> {
       fetchProgress(targetId).catch(() => null),
     ])
     // 切帖或又发起新一轮加载：旧详情与进度都丢弃，避免地址与内容错位。
-    if (seq !== loadSeq || postId.value !== targetId) return
+    if (!batchCurrent(batch)) return
     detail.value = detailResult
     progress.value = progressResult
     form.value = {
@@ -343,12 +391,12 @@ async function load(): Promise<void> {
     }
     syncPolling()
   } catch (cause) {
-    if (seq !== loadSeq || postId.value !== targetId) return
+    if (!batchCurrent(batch)) return
     error.value = messageOf(cause)
     detail.value = null
     progress.value = null
   } finally {
-    if (seq === loadSeq && postId.value === targetId) {
+    if (batchCurrent(batch)) {
       loading.value = false
       scheduleThumbs()
       followAnchor()
@@ -366,8 +414,12 @@ function followAnchor(): void {
   })
 }
 
+// reloadProgress 同样按批令牌回写：旧帖晚到的轮询不会显示到新帖。
 async function reloadProgress(): Promise<void> {
-  progress.value = await fetchProgress(postId.value).catch(() => null)
+  const batch = activeBatch
+  const result = await fetchProgress(batch.postId).catch(() => null)
+  if (!batchCurrent(batch)) return
+  progress.value = result
   syncPolling()
 }
 
