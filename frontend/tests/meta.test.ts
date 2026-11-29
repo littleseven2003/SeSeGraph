@@ -25,7 +25,7 @@ test('键值模式解析标题、说明、标签与作者', () => {
 })
 
 test('键值模式支持英文键与半角冒号', () => {
-  const meta = parseMetaText('title: Autumn\ntags: outdoor #hike', 'key-value')
+  const meta = parseMetaText('title: Autumn\ntags: outdoor, hike', 'key-value')
   assert.equal(meta.title, 'Autumn')
   assert.deepEqual(meta.tags, ['outdoor', 'hike'])
 })
@@ -102,4 +102,11 @@ test('元信息文件识别大小写不敏感，普通图片不被误判', () =>
   assert.equal(isMetaFileName('子目录/Readme.Txt', META_NAMES), true)
   assert.equal(isMetaFileName('照片.jpg', META_NAMES), false)
   assert.equal(isMetaFileName('info.txt.bak', META_NAMES), false)
+})
+
+test('标签只按中英文逗号分割，空格/顿号/井号保留在标签名内', () => {
+  assert.deepEqual(splitTags('城市 夜景, 人像摄影，旅拍'), ['城市 夜景', '人像摄影', '旅拍'])
+  assert.deepEqual(splitTags('A、B#C'), ['A、B#C'], '顿号与井号不再是分隔符')
+  assert.deepEqual(splitTags('  前后空格  ,  '), ['前后空格'], '两端空白修剪、空项丢弃')
+  assert.deepEqual(splitTags('Tag,tag，TAG'), ['Tag'], '大小写去重')
 })

@@ -480,13 +480,13 @@ test('metadataFromDetail 带回已有标签', () => {
 })
 
 test('validateMetadata 校验标签数量与长度', () => {
-  const many = Array.from({ length: 21 }, (_, index) => 't' + index).join(' ')
+  const many = Array.from({ length: 21 }, (_, index) => 't' + index).join(',')
   assert.equal(validateMetadata({ title: '标题', description: '', authorName: '', tagsText: many }), '标签最多 20 个')
   assert.equal(
     validateMetadata({ title: '标题', description: '', authorName: '', tagsText: '标'.repeat(31) }),
     '单个标签不超过 30 字',
   )
-  assert.equal(validateMetadata({ title: '标题', description: '', authorName: '', tagsText: '红叶 京都' }), '')
+  assert.equal(validateMetadata({ title: '标题', description: '', authorName: '', tagsText: '红叶, 京都' }), '')
 })
 
 test('validateMetadata 校验长度与空标题', () => {

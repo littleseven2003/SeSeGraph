@@ -10,11 +10,12 @@ export interface PostMeta {
   author: string
 }
 
-// 标签分隔符：逗号、中文逗号、井号与空白。
+// 标签分隔符：只按中文逗号「，」与英文逗号「,」分割。
+// 空格、顿号、井号都是标签名的一部分（例如「城市 夜景」只算一个标签），两端空白修剪、去重。
 export function splitTags(raw: string): string[] {
   const seen = new Set<string>()
   const tags: string[] = []
-  for (const piece of raw.split(/[,，、#\s]+/)) {
+  for (const piece of raw.split(/[,，]/)) {
     const tag = piece.trim()
     if (tag === '') continue
     const key = tag.toLowerCase()
