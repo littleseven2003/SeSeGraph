@@ -2,7 +2,9 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ApiError } from '../api/client.ts'
 import { fetchProgress, fetchTasks, pauseTask, resumeTask, retryPost, stopTask, type PoolStatus, type ServerProgress, type TaskFilter, type TaskRow } from '../api/posts.ts'
+import { deletePost } from '../api/gallery.ts'
 import { formatPublishedAt } from '../utils/gallery.ts'
+import { browserStorage, clearTask } from '../utils/task-store.ts'
 import AppHeader from '../components/AppHeader.vue'
 import BackToTop from '../components/BackToTop.vue'
 import TaskStageBar from '../components/tasks/TaskStageBar.vue'
@@ -279,14 +281,28 @@ function setFilter(next: TaskFilter): void {
 
 async function control(task: TaskRow, action: 'pause' | 'resume' | 'stop'): Promise<void> {
   if (busyId.value !== 0) return
+  // 停止即删除：二次确认写明不可恢复，停止后连同图集/草稿一并删除，从任务列表移除。
+  if (action === 'stop' && !window.confirm('停止并删除图集，不可恢复。已保存的图集内容会一并删除。')) {
+    return
+  }
   busyId.value = task.id
   error.value = ''
   notice.value = ''
   try {
-    if (action === 'pause') await pauseTask(task.id)
-    else if (action === 'resume') await resumeTask(task.id)
-    else await stopTask(task.id)
-    notice.value = action === 'pause' ? '任务已暂停' : action === 'resume' ? '任务已继续' : '任务已停止'
+    if (action === 'pause') {
+      await pauseTask(task.id)
+      notice.value = '任务已暂停'
+    } else if (action === 'resume') {
+      await resumeTask(task.id)
+      notice.value = '任务已继续'
+    } else {
+      // 先停止（把 uploading/queued/publishing 置为 stopped），再走永久删除链路（撤回 Telegraph→删本地记录→清临时文件）。
+      await stopTask(task.id)
+      await deletePost(task.id)
+      // 作废本轮本地续传快照，避免以后错误续传已被删除的帖子。
+      clearTask(browserStorage(), task.id)
+      notice.value = '已停止并删除图集'
+    }
     // 控制后的刷新与定时、切筛选、翻页共用同一调度，不与在途请求叠加。
     await requestLoad(false)
   } catch (cause) {

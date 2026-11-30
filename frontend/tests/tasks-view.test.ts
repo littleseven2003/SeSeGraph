@@ -156,3 +156,11 @@ test('展开区不重复显示更新时间', () => {
   assert.equal(summary.includes('更新于'), false, '顶行已给时间，展开摘要只留阶段概况')
   assert.ok(source.includes('{{ updatedText(task.updated_at) }}'), '时间仍在顶行显示一次')
 })
+
+test('停止任务改为停止并删除图集（1B），并作废本地续传快照', () => {
+  const view = readFileSync(new URL('../src/views/TasksView.vue', import.meta.url), 'utf8')
+  assert.ok(view.includes("import { deletePost } from '../api/gallery.ts'"), '复用永久删除接口')
+  assert.ok(view.includes('停止并删除图集，不可恢复'), '二次确认写明不可恢复')
+  assert.ok(view.includes('await stopTask(task.id)') && view.includes('await deletePost(task.id)'), '先停止再删除')
+  assert.ok(view.includes('clearTask(browserStorage(), task.id)'), '作废本轮续传快照')
+})
