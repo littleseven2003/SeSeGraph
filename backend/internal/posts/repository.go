@@ -1376,8 +1376,6 @@ func (r *Repository) RestorePublishVersion(ctx context.Context, postID int64) (b
 		`UPDATE posts SET public_version = ?, title = ?, description = ?, author_name = ?, cover_sort_order = ?,
 			telegraph_paths = CASE WHEN ? <> '' THEN ? ELSE telegraph_paths END,
 			telegraph_urls = CASE WHEN ? <> '' THEN ? ELSE telegraph_urls END,
-			publish_snapshot_meta = '', publish_snapshot_version = 0,
-			publish_snapshot_paths = '', publish_snapshot_urls = '', maintenance = 0,
 			updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
 		snapVer, meta.Title, meta.Description, meta.AuthorName, meta.CoverSortOrder,
 		snapPaths, snapPaths, snapUrls, snapUrls, postID); err != nil {
@@ -1398,6 +1396,18 @@ func (r *Repository) RestorePublishVersion(ctx context.Context, postID int64) (b
 		return false, errors.New("提交恢复事务失败")
 	}
 	return true, nil
+}
+
+// ClearRestoreSnapshot 在「恢复上一版」的远端页面全部成功后清空快照并结束维护窗口；
+// 中途失败时保留快照，允许再次重试恢复，不会返回 404。
+func (r *Repository) ClearRestoreSnapshot(ctx context.Context, postID int64) error {
+	if _, err := r.handle.ExecContext(ctx,
+		`UPDATE posts SET publish_snapshot_meta = '', publish_snapshot_version = 0,
+			publish_snapshot_paths = '', publish_snapshot_urls = '', maintenance = 0,
+			updated_at = CURRENT_TIMESTAMP WHERE id = ?`, postID); err != nil {
+		return errors.New("结束恢复维护窗口失败")
+	}
+	return nil
 }
 
 // SavePublishURLs 覆写公开页面 URL 列表（发布修改后用于重置分享/撤回目标）。

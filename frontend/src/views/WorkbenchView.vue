@@ -1127,6 +1127,7 @@ async function runControl(action: 'pause' | 'resume' | 'stop'): Promise<void> {
     if (action !== 'resume' && uploadAbort !== null) uploadAbort.abort()
     if (action === 'stop') {
       // 与任务页共用同一条可重试停止删除链路：stopTask→deletePost→清快照；失败抛出保留入口。
+      if (!window.confirm('停止并删除图集，不可恢复。已保存的图集内容会一并删除。')) return
       await stopAndDeletePost(target)
       if (round === initSeq && postId.value === target) {
         phase.value = 'idle'

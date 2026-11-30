@@ -721,3 +721,33 @@ func TestBeginRepublishMaintenanceWindow(t *testing.T) {
 		t.Fatalf("失败结束后维护窗口应解除")
 	}
 }
+
+func TestRestorePublishVersionSnapshotRetainedForRetry(t *testing.T) {
+	repo := newTestRepository(t)
+	ctx := context.Background()
+	id, err := repo.CreateWithImages(ctx, Post{Title: "原版", ImageCount: 1, UploadMode: "photo", Status: StatusUploading}, []string{"k1"})
+	if err != nil {
+		t.Fatalf("建帖失败: %v", err)
+	}
+	_, _ = repo.handle.ExecContext(ctx, `UPDATE post_images SET status=?, remote_file_id='f' WHERE post_id=?`, ImageStatusStored, id)
+	_, _ = repo.handle.ExecContext(ctx, `UPDATE posts SET is_public=1, status=? WHERE id=?`, StatusCompleted, id)
+	if err := repo.SaveEditDraft(ctx, EditDraft{PostID: id, Title: "新版", Keys: []string{"k2"}, Tags: []string{}}); err != nil {
+		t.Fatalf("保存失败: %v", err)
+	}
+	if _, err := repo.ApplyEditDraft(ctx, id); err != nil {
+		t.Fatalf("应用失败: %v", err)
+	}
+	if ok, err := repo.RestorePublishVersion(ctx, id); !ok || err != nil {
+		t.Fatalf("首次恢复应成功: ok=%v err=%v", ok, err)
+	}
+	// 未调用 ClearRestoreSnapshot 前，快照应保留，再次恢复仍可成功（失败重试不 404）。
+	if ok, err := repo.RestorePublishVersion(ctx, id); !ok || err != nil {
+		t.Fatalf("重试恢复应仍成功（快照未被提前清除）: ok=%v err=%v", ok, err)
+	}
+	if err := repo.ClearRestoreSnapshot(ctx, id); err != nil {
+		t.Fatalf("清理快照失败: %v", err)
+	}
+	if ok, _ := repo.RestorePublishVersion(ctx, id); ok {
+		t.Fatalf("清理后不应再有可恢复快照")
+	}
+}

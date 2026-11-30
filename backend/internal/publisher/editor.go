@@ -364,6 +364,7 @@ func (e *Editor) RestorePublish(ctx context.Context, postID int64) error {
 		return err
 	}
 	if len(info.Paths) == 0 || len(info.Images) == 0 {
+		_ = e.repo.ClearRestoreSnapshot(ctx, postID)
 		return nil
 	}
 	if !config.PublicURLIsHTTPS(e.publicURL) {
@@ -403,5 +404,5 @@ func (e *Editor) RestorePublish(ctx context.Context, postID int64) error {
 			return err
 		}
 	}
-	return nil
+	return e.repo.ClearRestoreSnapshot(ctx, postID)
 }

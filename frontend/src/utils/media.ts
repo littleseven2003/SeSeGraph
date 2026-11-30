@@ -214,10 +214,17 @@ export function fitScale(width: number, height: number): { width: number; height
   if (width + height > COMPRESS_MAX_DIMENSION_SUM) {
     scale = COMPRESS_MAX_DIMENSION_SUM / (width + height)
   }
-  return {
-    width: Math.max(1, Math.floor(width * scale)),
-    height: Math.max(1, Math.floor(height * scale)),
+  let w = Math.max(1, Math.floor(width * scale))
+  let h = Math.max(1, Math.floor(height * scale))
+  // 取整会让比例卡在边界：反复缩小较长边直到宽高和与长宽比都真正合规（如 12000×600 → 9523×477 仍超 20:1）。
+  let guard = 0
+  while ((w + h > COMPRESS_MAX_DIMENSION_SUM || w / h > COMPRESS_MAX_ASPECT || h / w > COMPRESS_MAX_ASPECT) && guard < 200000) {
+    if (w >= h) w -= 1
+    else h -= 1
+    if (w < 1 || h < 1) return null
+    guard += 1
   }
+  return { width: w, height: h }
 }
 
 // ImageSize 是文件头里读到的像素尺寸，不触发解码。
