@@ -13,7 +13,7 @@ import {
   updatePost,
   type PostDetail,
 } from '../api/gallery.ts'
-import { applyEditDraft, changeCover, fetchMediaBlob, fetchProgress, pauseTask, republishPost, resumeTask, restorePublishPost, saveEditDraft, thumbPath, uploadImage, uploadThumb, type ServerProgress } from '../api/posts.ts'
+import { applyEditDraft, changeCover, fetchMediaBlob, fetchProgress, getEditDraft, pauseTask, republishPost, resumeTask, restorePublishPost, saveEditDraft, stageEditDraft, thumbPath, uploadImage, uploadThumb, type ServerProgress } from '../api/posts.ts'
 import { MEDIA_FETCH_TIMEOUT_MS, MediaReadTimeoutError, THUMB_DECODE_TIMEOUT_MS, THUMB_MAX_PIXELS, THUMB_SAVE_TIMEOUT_MS, ThumbQueue, renderThumb, withTimeout } from '../utils/thumbs.ts'
 import { ThumbSaveTracker } from '../utils/thumb-retry.ts'
 import { ApiError } from '../api/client.ts'
@@ -593,8 +593,20 @@ function onBundleAdd(event: Event): void {
   })
 }
 
-function startEditBundle(): void {
-  editList.value = (detail.value?.images ?? []).map((image) => ({ itemKey: image.item_key ?? '', shortCode: image.short_code }))
+async function startEditBundle(): Promise<void> {
+  const current = detail.value
+  if (current === null) return
+  const byKey = new Map<string, string>()
+  for (const image of current.images) {
+    if (image.item_key !== undefined && image.item_key !== '') byKey.set(image.item_key, image.short_code)
+  }
+  // 优先从服务端读待提交版本：刷新/关页后也能重建编辑态，不再依赖当前标签页内存草稿。
+  const draft = await getEditDraft(postId.value)
+  if (draft !== null && draft.keys.length > 0) {
+    editList.value = draft.keys.map((key) => ({ itemKey: key, shortCode: byKey.get(key) ?? '（待上传）' }))
+  } else {
+    editList.value = current.images.map((image) => ({ itemKey: image.item_key ?? '', shortCode: image.short_code }))
+  }
   editingBundle.value = true
 }
 
@@ -633,15 +645,16 @@ async function publishBundle(): Promise<void> {
       keys: editList.value.map((item) => item.itemKey),
       cover_sort_order: current.cover_sort_order ?? 0,
     })
-    const applied = await applyEditDraft(postId.value)
-    // 追加的新图：apply 已为其建 pending 行，这里按 item_key 只补传新增项，已保留项不重传。
+    // 先暂存新增媒体的 pending 行并补传完成，再切公开版本：避免切版本后完成态拒绝上传新增项。
+    const staged = await stageEditDraft(postId.value)
     let order = 0
     for (const item of editList.value) {
       order += 1
       if (item.file !== undefined) {
-        await uploadImage(postId.value, order, item.file, item.file.type || 'image/jpeg', applied.upload_round, undefined, item.itemKey)
+        await uploadImage(postId.value, order, item.file, item.file.type || 'image/jpeg', staged.upload_round, undefined, item.itemKey)
       }
     }
+    await applyEditDraft(postId.value)
     await republishPost(postId.value)
     notice.value = '已发布修改'
     editingBundle.value = false

@@ -73,3 +73,23 @@ func restorePublishHandler(deps Deps) gin.HandlerFunc {
 		}
 	}
 }
+
+// stageEditDraftHandler 为待提交版本的新增媒体预建 pending 行（不切公开版本），返回新轮次。
+func stageEditDraftHandler(deps Deps) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		postID, parseErr := strconv.ParseInt(c.Param("id"), 10, 64)
+		if parseErr != nil || postID <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "帖子编号不合法"})
+			return
+		}
+		round, err := deps.Posts.StageEditDraft(c.Request.Context(), postID)
+		switch {
+		case errors.Is(err, posts.ErrNotFound):
+			c.JSON(http.StatusNotFound, gin.H{"error": "没有待提交版本"})
+		case err != nil:
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "暂存待提交版本失败"})
+		default:
+			c.JSON(http.StatusOK, gin.H{"upload_round": round})
+		}
+	}
+}

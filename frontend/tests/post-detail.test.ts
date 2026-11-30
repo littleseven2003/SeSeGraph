@@ -135,5 +135,15 @@ test('已发布编辑态：逐图排序/删除 + 发布修改(apply→republish)
 test('已发布编辑可追加新图并按 item_key 补传', () => {
   const view = source('views/PostDetailView.vue')
   assert.ok(view.includes('onBundleAdd') && view.includes('追加图片'), '追加图片入口')
-  assert.ok(view.includes('uploadImage(postId.value, order, item.file') && view.includes('applied.upload_round'), '按轮次补传新增项')
+  assert.ok(view.includes('uploadImage(postId.value, order, item.file') && view.includes('staged.upload_round'), '按暂存轮次补传新增项')
+})
+
+test('已发布编辑先暂存补传再切版本、编辑态从服务端读草稿', () => {
+  const view = source('views/PostDetailView.vue')
+  const stage = view.indexOf('stageEditDraft(postId.value)')
+  const apply = view.indexOf('applyEditDraft(postId.value)')
+  assert.ok(stage > 0 && apply > stage, '暂存/补传在切版本之前')
+  assert.ok(view.includes('await getEditDraft(postId.value)'), '编辑态从服务端读草稿')
+  const api = source('api/posts.ts')
+  assert.ok(api.includes('/edit-draft/stage'), '暂存接口')
 })

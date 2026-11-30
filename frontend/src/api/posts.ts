@@ -223,6 +223,13 @@ export async function saveEditDraft(postId: number, payload: EditDraftPayload): 
   })
 }
 
+
+// stageEditDraft 为待提交版本的新增媒体预建 pending 行（不切公开版本），返回新轮次。
+export async function stageEditDraft(postId: number): Promise<{ upload_round: number }> {
+  const response = await adminRequest(`/api/posts/${postId}/edit-draft/stage`, { method: 'POST' })
+  return (await response.json()) as { upload_round: number }
+}
+
 // applyEditDraft 把待提交版本应用为当前公开版本（版本成员原子切换），返回新上传轮次。
 export async function applyEditDraft(postId: number): Promise<{ upload_round: number; image_count: number }> {
   const response = await adminRequest(`/api/posts/${postId}/edit-draft/apply`, { method: 'POST' })

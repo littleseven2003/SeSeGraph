@@ -155,6 +155,7 @@ func NewRouter(deps Deps) *gin.Engine {
 	admin.PUT("/posts/:id/edit-draft", saveEditDraftHandler(deps))
 	admin.DELETE("/posts/:id/edit-draft", deleteEditDraftHandler(deps))
 	admin.POST("/posts/:id/edit-draft/apply", applyEditDraftHandler(deps))
+	admin.POST("/posts/:id/edit-draft/stage", stageEditDraftHandler(deps))
 	admin.POST("/posts/:id/republish", republishPostHandler(deps))
 	admin.POST("/posts/:id/restore-publish", restorePublishHandler(deps))
 	admin.PUT("/posts/:id/draft-meta", updateDraftMetaHandler(deps))

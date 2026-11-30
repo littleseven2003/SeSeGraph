@@ -466,6 +466,15 @@ func applyEditDraftHandler(deps Deps) gin.HandlerFunc {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "帖子编号不合法"})
 			return
 		}
+		// 共用状态门禁：维护窗口进行中或待删除时不允许再发起应用，避免并发切换版本。
+		if active, gateErr := deps.Posts.MaintenanceActive(c.Request.Context(), postID); gateErr == nil && active {
+			c.JSON(http.StatusConflict, gin.H{"error": "图集维护中，请稍后重试"})
+			return
+		}
+		if pending, gateErr := deps.Posts.PendingDelete(c.Request.Context(), postID); gateErr == nil && pending {
+			c.JSON(http.StatusConflict, gin.H{"error": "图集正在删除"})
+			return
+		}
 		result, err := deps.Posts.ApplyEditDraft(c.Request.Context(), postID)
 		switch {
 		case errors.Is(err, posts.ErrNotFound):

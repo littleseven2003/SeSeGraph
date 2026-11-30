@@ -47,6 +47,7 @@ const PublishIntentAuto = "auto"
 
 // 图片状态取值。
 const (
+	ImageStatusPending  = "pending"
 	ImageStatusUploaded = "uploaded"
 	ImageStatusStored   = "stored"
 	ImageStatusFailed   = "failed"
@@ -255,12 +256,15 @@ func (r *Repository) ReorderImages(ctx context.Context, postID int64, keys []str
 	if err != nil {
 		return ReorderResult{}, errors.New("读取帖子状态失败")
 	}
-	// Worker 仍持有任务（已入队或正在发布）时禁止重排：必须等它完成当前项并把状态交还后才开放编辑，
-	// 仅靠「control=paused」不足以证明 Worker 已交还，避免在途写回与新顺序错乱。
-	if status == StatusQueued || status == StatusPublishing {
+	// Worker 在途（正在发布）时禁止重排。
+	if status == StatusPublishing {
 		return ReorderResult{}, ErrNotUploading
 	}
-	if !(status == StatusUploading || control == ControlPaused) {
+	// 已入队但未暂停：Worker 可能即将领取，仍禁止；已入队且 control=paused 表示 ReleaseToQueue 已交还，允许编辑。
+	if status == StatusQueued && control != ControlPaused {
+		return ReorderResult{}, ErrNotUploading
+	}
+	if !(status == StatusUploading || status == StatusQueued || control == ControlPaused) {
 		return ReorderResult{}, ErrNotUploading
 	}
 	// 轮次复核：请求必须基于当前轮次，避免旧标签页在任务恢复后按过期清单重排。
@@ -408,6 +412,91 @@ func (r *Repository) DeleteEditDraft(ctx context.Context, postID int64) error {
 		return errors.New("删除待提交版本失败")
 	}
 	return nil
+}
+
+// StageEditDraft 在切换公开版本前，为待提交版本里「尚不存在」的条目预建 pending 行，
+// 不改 public_version、不写成员行（移除触发器加上的版本 0 成员），使新增媒体可先补传完成。
+// 返回递增后的 upload_round，供随后按 key 补传。
+func (r *Repository) StageEditDraft(ctx context.Context, postID int64) (int, error) {
+	tx, err := r.handle.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, errors.New("开启暂存事务失败")
+	}
+	defer func() { _ = tx.Rollback() }()
+	var keysJSON string
+	err = tx.QueryRowContext(ctx, `SELECT keys_json FROM post_edit_drafts WHERE post_id = ?`, postID).Scan(&keysJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, errors.New("读取待提交版本失败")
+	}
+	var keys []string
+	_ = json.Unmarshal([]byte(keysJSON), &keys)
+	if len(keys) == 0 {
+		return 0, errors.New("待提交版本没有媒体")
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT item_key FROM post_images WHERE post_id = ?`, postID)
+	if err != nil {
+		return 0, errors.New("读取现有条目失败")
+	}
+	existing := make(map[string]bool)
+	for rows.Next() {
+		var key string
+		if scanErr := rows.Scan(&key); scanErr != nil {
+			rows.Close()
+			return 0, errors.New("读取现有条目失败")
+		}
+		existing[key] = true
+	}
+	rows.Close()
+	var maxSort int
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(sort_order), 0) FROM post_images WHERE post_id = ?`, postID).Scan(&maxSort); err != nil {
+		return 0, errors.New("读取序号失败")
+	}
+	nextSort := maxSort
+	for _, key := range keys {
+		trimmed := strings.TrimSpace(key)
+		if trimmed == "" || existing[trimmed] {
+			continue
+		}
+		code, codeErr := newShortCode()
+		if codeErr != nil {
+			return 0, codeErr
+		}
+		mediaVersion, versionErr := newMediaVersion()
+		if versionErr != nil {
+			return 0, versionErr
+		}
+		nextSort++
+		inserted, execErr := tx.ExecContext(ctx,
+			`INSERT INTO post_images (post_id, sort_order, item_key, short_code, mime_type, file_size, temp_file_path, status, media_version)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			postID, nextSort, trimmed, code, "image/jpeg", 0, "", ImageStatusPending, mediaVersion)
+		if execErr != nil {
+			return 0, errors.New("暂存新增条目失败")
+		}
+		imageID, idErr := inserted.LastInsertId()
+		if idErr != nil {
+			return 0, errors.New("暂存新增条目失败")
+		}
+		// 暂存行不得进入当前公开版本：移除触发器默认写入的版本 0 成员。
+		if _, delErr := tx.ExecContext(ctx, `DELETE FROM post_version_images WHERE image_id = ? AND version = 0`, imageID); delErr != nil {
+			return 0, errors.New("暂存新增条目失败")
+		}
+		existing[trimmed] = true
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE posts SET upload_round = upload_round + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, postID); err != nil {
+		return 0, errors.New("更新轮次失败")
+	}
+	var round int
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(upload_round, 0) FROM posts WHERE id = ?`, postID).Scan(&round); err != nil {
+		return 0, errors.New("读取轮次失败")
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, errors.New("提交暂存事务失败")
+	}
+	return round, nil
 }
 
 // ApplyEditDraft 把待提交版本应用为新公开版本：在同一事务里为「新版本」写成员行
@@ -1749,24 +1838,29 @@ func (r *Repository) attachImage(ctx context.Context, image Image, round int) (A
 	if round >= 0 && round != currentRound {
 		return AttachResult{}, ErrControlInvalid
 	}
-	if status != StatusUploading {
+	// 完成态的已发布图集允许把「暂存的新媒体 pending 行」补传（发布修改前的存齐阶段），
+	// 但只能写 pending 行，不能覆盖已存图的公开媒体。
+	if status != StatusUploading && status != StatusCompleted {
 		return AttachResult{}, ErrNotUploading
 	}
 
-	var previous, previousThumb string
+	var previous, previousThumb, rowStatus string
 	// useKey 决定按稳定条目身份还是按序号寻址。老帖没有 item_key 占位行时回落到序号，
 	// 保证旧任务仍能续传；只有声明过的 key 才按 key 精确更新。
 	useKey := image.ItemKey != ""
 	if useKey {
 		err = tx.QueryRowContext(ctx,
-			`SELECT temp_file_path, COALESCE(thumb_path, '') FROM post_images WHERE post_id = ? AND item_key = ?`,
-			image.PostID, image.ItemKey).Scan(&previous, &previousThumb)
+			`SELECT temp_file_path, COALESCE(thumb_path, ''), COALESCE(status, '') FROM post_images WHERE post_id = ? AND item_key = ?`,
+			image.PostID, image.ItemKey).Scan(&previous, &previousThumb, &rowStatus)
 		if errors.Is(err, sql.ErrNoRows) {
 			// 未知/已删/跨帖 key 直接拒绝，绝不回退按序号覆盖，避免传错图。
 			return AttachResult{}, ErrItemUnknown
 		}
 		if err != nil {
 			return AttachResult{}, errors.New("读取图片记录失败")
+		}
+		if status == StatusCompleted && rowStatus != ImageStatusPending {
+			return AttachResult{}, ErrNotUploading
 		}
 	}
 	if !useKey {
