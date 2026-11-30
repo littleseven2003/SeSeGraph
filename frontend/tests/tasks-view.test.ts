@@ -157,16 +157,23 @@ test('展开区不重复显示更新时间', () => {
   assert.ok(source.includes('{{ updatedText(task.updated_at) }}'), '时间仍在顶行显示一次')
 })
 
-test('停止任务改为停止并删除图集（1B），并作废本地续传快照', () => {
+test('停止任务改为停止并删除图集（1B），共用可重试链路', () => {
   const view = readFileSync(new URL('../src/views/TasksView.vue', import.meta.url), 'utf8')
-  assert.ok(view.includes("import { deletePost } from '../api/gallery.ts'"), '复用永久删除接口')
   assert.ok(view.includes('停止并删除图集，不可恢复'), '二次确认写明不可恢复')
-  assert.ok(view.includes('await stopTask(task.id)') && view.includes('await deletePost(task.id)'), '先停止再删除')
-  assert.ok(view.includes('clearTask(browserStorage(), task.id)'), '作废本轮续传快照')
+  assert.ok(view.includes('stopAndDeletePost(task.id)'), '复用共享停止删除链路')
+  const util = readFileSync(new URL('../src/utils/stop-task.ts', import.meta.url), 'utf8')
+  assert.ok(util.includes('await stopTask(') && util.includes('await deletePost('), '先停止再删除')
+  assert.ok(util.includes('clearTask(browserStorage(), postId)'), '作废本轮续传快照')
 })
 
 test('已停止任务可重试删除', () => {
   const view = readFileSync(new URL('../src/views/TasksView.vue', import.meta.url), 'utf8')
   assert.ok(view.includes('deleteStopped'), '已停止可删除')
   assert.ok(view.includes("task.control_state === 'stopped'"), '仅停止态显示')
+})
+
+test('工作台停止复用同一可重试删除链路', () => {
+  const view = readFileSync(new URL('../src/views/WorkbenchView.vue', import.meta.url), 'utf8')
+  assert.ok(view.includes('stopAndDeletePost(target)'), '工作台复用共享停止删除链路')
+  assert.ok(view.includes('已停止并删除图集'), '停止后删除反馈')
 })

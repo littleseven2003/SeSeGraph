@@ -80,6 +80,7 @@ import {
   type StorageLike,
   type TaskSnapshot,
 } from '../utils/task-store.ts'
+import { stopAndDeletePost } from '../utils/stop-task.ts'
 import { acceptedCount, initialStatuses, planUploadsByKey, type UploadStatus, runUploadPool } from '../utils/upload.ts'
 import { effectiveUploadConcurrency, readUploadConcurrency } from '../utils/upload-pref.ts'
 import { DEFAULT_META_FILENAMES } from '../utils/zip.ts'
@@ -1124,16 +1125,21 @@ async function runControl(action: 'pause' | 'resume' | 'stop'): Promise<void> {
   try {
     // 主动暂停或停止时先结束在途上传；服务端仍会复核轮次。
     if (action !== 'resume' && uploadAbort !== null) uploadAbort.abort()
+    if (action === 'stop') {
+      // 与任务页共用同一条可重试停止删除链路：stopTask→deletePost→清快照；失败抛出保留入口。
+      await stopAndDeletePost(target)
+      if (round === initSeq && postId.value === target) {
+        phase.value = 'idle'
+        message.value = '已停止并删除图集'
+      }
+      return
+    }
     if (action === 'pause') await pauseTask(target)
-    else if (action === 'resume') await resumeTask(target)
-    else await stopTask(target)
+    else await resumeTask(target)
     if (round !== initSeq || postId.value !== target) return
     await refreshServerProgress(target, round)
     if (round !== initSeq || postId.value !== target) return
-    if (action === 'stop') {
-      phase.value = 'idle'
-      message.value = '任务已停止，未完成的项不再上传'
-    } else if (action === 'pause') {
+    if (action === 'pause') {
       message.value = '任务已暂停，继续时只补未完成的项'
     } else {
       message.value = '任务已继续，可点「继续上传」补齐缺项'

@@ -4,6 +4,7 @@ import { ApiError } from '../api/client.ts'
 import { fetchProgress, fetchTasks, pauseTask, resumeTask, retryPost, stopTask, type PoolStatus, type ServerProgress, type TaskFilter, type TaskRow } from '../api/posts.ts'
 import { deletePost } from '../api/gallery.ts'
 import { formatPublishedAt } from '../utils/gallery.ts'
+import { stopAndDeletePost } from '../utils/stop-task.ts'
 import { browserStorage, clearTask } from '../utils/task-store.ts'
 import AppHeader from '../components/AppHeader.vue'
 import BackToTop from '../components/BackToTop.vue'
@@ -296,11 +297,8 @@ async function control(task: TaskRow, action: 'pause' | 'resume' | 'stop'): Prom
       await resumeTask(task.id)
       notice.value = '任务已继续'
     } else {
-      // 先停止（把 uploading/queued/publishing 置为 stopped），再走永久删除链路（撤回 Telegraph→删本地记录→清临时文件）。
-      await stopTask(task.id)
-      await deletePost(task.id)
-      // 作废本轮本地续传快照，避免以后错误续传已被删除的帖子。
-      clearTask(browserStorage(), task.id)
+      // 与工作台共用同一条可重试停止删除链路：stopTask→deletePost→清快照；失败抛出保留入口。
+      await stopAndDeletePost(task.id)
       notice.value = '已停止并删除图集'
     }
     // 控制后的刷新与定时、切筛选、翻页共用同一调度，不与在途请求叠加。
