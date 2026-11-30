@@ -153,3 +153,9 @@ test('普通草稿详情也提供编辑入口并从服务端读草稿', () => {
   assert.ok(view.includes("detail.status === 'uploading'") && view.includes('草稿：可编辑增删排序'), '普通草稿编辑入口')
   assert.ok(view.includes('草稿已更新'), '草稿应用分支')
 })
+
+test('普通草稿走 reorder 清单保存而非版本切换', () => {
+  const view = source('views/PostDetailView.vue')
+  assert.ok(view.includes('await reorderImages(postId.value, editList.value.map((item) => item.itemKey), current.cover_sort_order ?? 0, progress.upload_round)'), '草稿走 reorder 保存')
+  assert.ok(view.includes("notice.value = '草稿已更新'"), '草稿保存反馈')
+})

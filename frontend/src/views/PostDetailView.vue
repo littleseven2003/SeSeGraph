@@ -13,7 +13,7 @@ import {
   updatePost,
   type PostDetail,
 } from '../api/gallery.ts'
-import { applyEditDraft, changeCover, fetchMediaBlob, fetchProgress, getEditDraft, pauseTask, republishPost, resumeTask, restorePublishPost, saveEditDraft, stageEditDraft, thumbPath, uploadImage, uploadThumb, type ServerProgress } from '../api/posts.ts'
+import { applyEditDraft, changeCover, fetchMediaBlob, fetchProgress, getEditDraft, pauseTask, reorderImages, republishPost, resumeTask, restorePublishPost, saveEditDraft, stageEditDraft, thumbPath, uploadImage, uploadThumb, type ServerProgress } from '../api/posts.ts'
 import { MEDIA_FETCH_TIMEOUT_MS, MediaReadTimeoutError, THUMB_DECODE_TIMEOUT_MS, THUMB_MAX_PIXELS, THUMB_SAVE_TIMEOUT_MS, ThumbQueue, renderThumb, withTimeout } from '../utils/thumbs.ts'
 import { ThumbSaveTracker } from '../utils/thumb-retry.ts'
 import { ApiError } from '../api/client.ts'
@@ -660,8 +660,9 @@ async function publishBundle(): Promise<void> {
       await republishPost(postId.value)
       notice.value = '已发布修改'
     } else {
-      // 普通草稿：应用待提交版本（媒体按 key 重排/增删），不涉及 Telegraph 发布。
-      await applyEditDraft(postId.value)
+      // 普通草稿：走清单保存路径（按 key 重排/增删，不切公开版本、不要求全部已存图），不涉及 Telegraph。
+      const progress = await fetchProgress(postId.value)
+      await reorderImages(postId.value, editList.value.map((item) => item.itemKey), current.cover_sort_order ?? 0, progress.upload_round)
       notice.value = '草稿已更新'
     }
     editingBundle.value = false

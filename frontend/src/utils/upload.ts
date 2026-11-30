@@ -86,7 +86,8 @@ export function planUploads(progress: ServerProgress, localCount: number): PlanR
 // planUploadsByKey 按稳定条目身份对齐本地文件与服务端记录：只补新增/替换/缺失项，
 // 已接收（uploaded/stored）的 key 直接复用不重传。服务端还没 item_key 的旧任务回落按序号。
 export function planUploadsByKey(progress: ServerProgress, localKeys: readonly string[]): PlanResult {
-  const serverKeyed = progress.images.some((image) => (image.item_key ?? '') !== '')
+  // legacy-<id> 是升级前的旧任务条目，不视为新式 keyed；旧任务按序号对齐，避免把已接收项当新项重传覆盖。
+  const serverKeyed = progress.images.some((image) => { const key = image.item_key ?? ''; return key !== '' && !key.startsWith('legacy-') })
   if (!serverKeyed) {
     return planUploads(progress, localKeys.length)
   }
