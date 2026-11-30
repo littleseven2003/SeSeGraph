@@ -70,6 +70,26 @@ const coverIndex = computed(() => {
 const thumbUrls = ref<Record<string, string>>({})
 const revealed = ref(new Set<string>())
 
+// 追加媒体：暂停/草稿阶段向草稿追加图片或视频，提交时按 key 只补新增项。
+const addInput = ref<HTMLInputElement | null>(null)
+function openAdd(): void { addInput.value?.click() }
+async function onAddMedia(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+  input.value = ''
+  for (const file of files) {
+    const kind = file.type.startsWith('video/') ? 'video' : 'image'
+    let thumbBlob: Blob | undefined
+    if (kind === 'image') {
+      try { thumbBlob = await renderThumb(file, THUMB_MAX_PIXELS) } catch { thumbBlob = undefined }
+    }
+    const key = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+      ? crypto.randomUUID()
+      : `k-${String(Date.now())}-${Math.random().toString(36).slice(2)}`
+    draftState.images.push({ key, file, thumbBlob, kind, name: file.name, size: file.size })
+  }
+}
+
 function buildThumbUrls(): void {
   for (const url of Object.values(thumbUrls.value)) URL.revokeObjectURL(url)
   const next: Record<string, string> = {}
@@ -330,7 +350,11 @@ async function publish(): Promise<void> {
               <h2 class="text-sm font-semibold">已选媒体</h2>
               <p class="mt-1 text-xs text-muted">调整顺序与封面；序号即上传顺序。</p>
             </div>
-            <span class="tnum text-xs text-muted">{{ draftState.images.length }} 项 · {{ megabytes }} MB</span>
+            <div class="flex items-center gap-2">
+              <span class="tnum text-xs text-muted">{{ draftState.images.length }} 项 · {{ megabytes }} MB</span>
+              <button type="button" class="h-9 rounded-lg border border-line px-3 text-xs font-medium text-muted transition hover:bg-canvas hover:text-ink" @click="openAdd">追加媒体</button>
+              <input ref="addInput" type="file" accept="image/*,video/mp4,.mp4" multiple class="hidden" @change="onAddMedia" />
+            </div>
           </div>
 
           <ul class="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-6">

@@ -76,3 +76,11 @@ test('草稿提交完整写回元信息（预建草稿后补全不丢失）', ()
   const api = read('api/posts.ts')
   assert.ok(api.includes('/draft-meta') && api.includes('export async function updateDraftMeta('), '草稿元信息写回接口')
 })
+
+test('暂停/草稿可追加媒体、续传按 itemKey 复用', () => {
+  const dv = read('views/DraftView.vue')
+  assert.ok(dv.includes('追加媒体') && dv.includes('onAddMedia'), '追加媒体入口')
+  assert.ok(dv.includes('draftState.images.push('), '追加进草稿清单')
+  const wb = read('views/WorkbenchView.vue')
+  assert.ok(wb.includes('tile.id = matched.itemKey'), '续传按持久化 itemKey 复用')
+})

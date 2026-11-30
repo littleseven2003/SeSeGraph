@@ -1032,6 +1032,17 @@ async function onImages(files: File[], unread: string[] = []): Promise<void> {
     }
     const problems: string[] = []
     const accepted = await prepareTiles(entries, problems)
+    // 续传：按快照里的 item_key 精确复用条目身份，刷新/关页后重选同一批文件不会错图。
+    if (snapshot.value !== null) {
+      for (const tile of accepted) {
+        const matched = snapshot.value.files.find(
+          (file) => file.name === tile.name && file.size === (tile.sourceSize ?? tile.size),
+        )
+        if (matched !== undefined && matched.itemKey !== undefined && matched.itemKey !== '') {
+          tile.id = matched.itemKey
+        }
+      }
+    }
     tally.added = accepted.length
     if (accepted.length === 0) {
       pushError([selectionSummary(tally), ...problems].join('；'))

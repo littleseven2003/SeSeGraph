@@ -255,6 +255,11 @@ func (r *Repository) ReorderImages(ctx context.Context, postID int64, keys []str
 	if err != nil {
 		return ReorderResult{}, errors.New("读取帖子状态失败")
 	}
+	// Worker 仍持有任务（已入队或正在发布）时禁止重排：必须等它完成当前项并把状态交还后才开放编辑，
+	// 仅靠「control=paused」不足以证明 Worker 已交还，避免在途写回与新顺序错乱。
+	if status == StatusQueued || status == StatusPublishing {
+		return ReorderResult{}, ErrNotUploading
+	}
 	if !(status == StatusUploading || control == ControlPaused) {
 		return ReorderResult{}, ErrNotUploading
 	}
