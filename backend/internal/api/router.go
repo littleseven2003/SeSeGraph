@@ -150,6 +150,7 @@ func NewRouter(deps Deps) *gin.Engine {
 	admin.GET("/thumbs/:filename", thumbHandler(deps))
 	admin.POST("/posts", limitBody(maxCreatePostBodyBytes), createPostHandler(deps))
 	admin.POST("/posts/:id/images", uploadImageHandler(deps, uploads))
+	admin.POST("/posts/:id/images/reorder", reorderImagesHandler(deps))
 	admin.POST("/posts/:id/commit", commitPostHandler(deps))
 	admin.POST("/posts/:id/pause", pauseTaskHandler(deps))
 	admin.POST("/posts/:id/resume", resumeTaskHandler(deps))

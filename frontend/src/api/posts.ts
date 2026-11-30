@@ -149,6 +149,21 @@ export async function uploadImage(
   return (await response.json()) as UploadedImage
 }
 
+
+// reorderImages 按有序 key 清单重排/增删条目，返回新的数量与上传轮次（轮次每次编辑自增）。
+export interface ReorderResult {
+  image_count: number
+  upload_round: number
+}
+export async function reorderImages(postId: number, keys: string[], coverSortOrder: number): Promise<ReorderResult> {
+  const response = await adminRequest(`/api/posts/${postId}/images/reorder`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ keys, cover_sort_order: coverSortOrder }),
+  })
+  return (await response.json()) as ReorderResult
+}
+
 // changeCover 更换封面：序号必填，缩略图可选（已发布帖先改远端再回写本地）。
 export async function changeCover(postId: number, sortOrder: number, thumbnail?: string): Promise<void> {
   const body: { sort_order: number; cover_thumbnail?: string } = { sort_order: sortOrder }

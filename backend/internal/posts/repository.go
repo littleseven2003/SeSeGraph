@@ -208,6 +208,130 @@ func (r *Repository) CreateImages(ctx context.Context, postID int64, keys []stri
 	return nil
 }
 
+// ReorderResult 返回重排后的图片数量、新一轮上传轮次与需要清理的旧文件。
+type ReorderResult struct {
+	ImageCount int
+	UploadRound int
+	RemovedTemp []string
+	RemovedThumb []string
+}
+
+// ReorderImages 按有序 key 清单重排条目：保留现有行、删除不在清单里的行、为新增 key 建 pending 行，
+// 用临时负偏移避免唯一约束冲突后写回连续 1..N，并更新总数/封面序号/轮次。
+// 仅在上传中（尚未入队）或已暂停时允许编辑；入队/发布中未暂停返回 ErrNotUploading。
+func (r *Repository) ReorderImages(ctx context.Context, postID int64, keys []string, coverSortOrder int) (ReorderResult, error) {
+	if len(keys) == 0 {
+		return ReorderResult{}, errors.New("条目不能为空")
+	}
+	seen := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		trimmed := strings.TrimSpace(key)
+		if trimmed == "" || seen[trimmed] {
+			return ReorderResult{}, errors.New("条目身份不能为空或重复")
+		}
+		seen[trimmed] = true
+	}
+	tx, err := r.handle.BeginTx(ctx, nil)
+	if err != nil {
+		return ReorderResult{}, errors.New("开启编辑事务失败")
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var status, control string
+	var currentRound int
+	err = tx.QueryRowContext(ctx,
+		`SELECT status, COALESCE(control_state, 'running'), COALESCE(upload_round, 0) FROM posts WHERE id = ?`,
+		postID).Scan(&status, &control, &currentRound)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ReorderResult{}, ErrNotFound
+	}
+	if err != nil {
+		return ReorderResult{}, errors.New("读取帖子状态失败")
+	}
+	if !(status == StatusUploading || control == ControlPaused) {
+		return ReorderResult{}, ErrNotUploading
+	}
+
+	rows, err := tx.QueryContext(ctx,
+		`SELECT item_key, COALESCE(temp_file_path, ''), COALESCE(thumb_path, '') FROM post_images WHERE post_id = ?`, postID)
+	if err != nil {
+		return ReorderResult{}, errors.New("读取现有条目失败")
+	}
+	type rowInfo struct{ temp, thumb string; exists bool }
+	existing := make(map[string]rowInfo, len(keys))
+	for rows.Next() {
+		var key, temp, thumb string
+		if scanErr := rows.Scan(&key, &temp, &thumb); scanErr != nil {
+			rows.Close()
+			return ReorderResult{}, errors.New("读取现有条目失败")
+		}
+		existing[key] = rowInfo{temp: temp, thumb: thumb, exists: true}
+	}
+	rows.Close()
+
+	result := ReorderResult{}
+	// 删除不在新清单里的条目，并收集其临时文件/缩略图待清理。
+	for key, info := range existing {
+		if seen[key] {
+			continue
+		}
+		if _, delErr := tx.ExecContext(ctx, `DELETE FROM post_images WHERE post_id = ? AND item_key = ?`, postID, key); delErr != nil {
+			return ReorderResult{}, errors.New("删除条目失败")
+		}
+		if info.temp != "" {
+			result.RemovedTemp = append(result.RemovedTemp, info.temp)
+		}
+		if info.thumb != "" {
+			result.RemovedThumb = append(result.RemovedThumb, info.thumb)
+		}
+	}
+	// 先整体挪到负偏移，避免与目标序号撞唯一约束。
+	if _, err := tx.ExecContext(ctx, `UPDATE post_images SET sort_order = -id WHERE post_id = ?`, postID); err != nil {
+		return ReorderResult{}, errors.New("重排条目失败")
+	}
+	for index, key := range keys {
+		trimmed := strings.TrimSpace(key)
+		if _, ok := existing[trimmed]; ok {
+			if _, err := tx.ExecContext(ctx, `UPDATE post_images SET sort_order = ? WHERE post_id = ? AND item_key = ?`, index+1, postID, trimmed); err != nil {
+				return ReorderResult{}, errors.New("重排条目失败")
+			}
+			continue
+		}
+		code, codeErr := newShortCode()
+		if codeErr != nil {
+			return ReorderResult{}, codeErr
+		}
+		version, versionErr := newMediaVersion()
+		if versionErr != nil {
+			return ReorderResult{}, versionErr
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO post_images (post_id, sort_order, item_key, short_code, mime_type, file_size, temp_file_path, status, media_version)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			postID, index+1, trimmed, code, "image/jpeg", 0, "", "pending", version,
+		); err != nil {
+			return ReorderResult{}, errors.New("新增条目失败")
+		}
+	}
+	cover := 0
+	if coverSortOrder >= 1 && coverSortOrder <= len(keys) {
+		cover = coverSortOrder
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE posts SET image_count = ?, cover_sort_order = ?, upload_round = upload_round + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+		len(keys), cover, postID); err != nil {
+		return ReorderResult{}, errors.New("更新帖子清单失败")
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(upload_round, 0) FROM posts WHERE id = ?`, postID).Scan(&result.UploadRound); err != nil {
+		return ReorderResult{}, errors.New("读取轮次失败")
+	}
+	if err := tx.Commit(); err != nil {
+		return ReorderResult{}, errors.New("提交编辑事务失败")
+	}
+	result.ImageCount = len(keys)
+	return result, nil
+}
+
 // SetPublishIntent 在帖子仍处于上传中时写入发布意图，供提交入队时决定是否自动发布。
 // 草稿在详情页选择发布方式后、真正提交前调用；其它状态不覆盖，返回影响行数为 0 不视为错误。
 func (r *Repository) SetPublishIntent(ctx context.Context, postID int64, intent string) error {

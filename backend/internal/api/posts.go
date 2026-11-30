@@ -327,3 +327,42 @@ func normalizeTags(raw []string) ([]string, string) {
 	}
 	return tags, ""
 }
+
+// reorderImagesHandler 按有序 key 清单重排/增删条目，返回新的数量与上传轮次。
+func reorderImagesHandler(deps Deps) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		postID, parseErr := strconv.ParseInt(c.Param("id"), 10, 64)
+		if parseErr != nil || postID <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "帖子编号不合法"})
+			return
+		}
+		var req struct {
+			Keys           []string `json:"keys"`
+			CoverSortOrder int      `json:"cover_sort_order"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求格式不正确"})
+			return
+		}
+		result, err := deps.Posts.ReorderImages(c.Request.Context(), postID, req.Keys, req.CoverSortOrder)
+		switch {
+		case errors.Is(err, posts.ErrNotFound):
+			c.JSON(http.StatusNotFound, gin.H{"error": "帖子不存在"})
+			return
+		case errors.Is(err, posts.ErrNotUploading):
+			c.JSON(http.StatusConflict, gin.H{"error": "当前状态不允许修改，请先暂停任务"})
+			return
+		case err != nil:
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		// 清理被删除条目的临时文件与缩略图。
+		for _, path := range result.RemovedTemp {
+			posts.RemoveTempFile(deps.DataDir, path)
+		}
+		for _, path := range result.RemovedThumb {
+			media.Remove(deps.DataDir, path)
+		}
+		c.JSON(http.StatusOK, gin.H{"image_count": result.ImageCount, "upload_round": result.UploadRound})
+	}
+}
