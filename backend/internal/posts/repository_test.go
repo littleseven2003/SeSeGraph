@@ -751,3 +751,16 @@ func TestRestorePublishVersionSnapshotRetainedForRetry(t *testing.T) {
 		t.Fatalf("清理后不应再有可恢复快照")
 	}
 }
+
+func TestEnqueueWithIntentRejectsStaleRound(t *testing.T) {
+	repo := newTestRepository(t)
+	ctx := context.Background()
+	id, err := repo.CreateWithImages(ctx, Post{Title: "x", ImageCount: 1, UploadMode: "photo", Status: StatusUploading}, []string{"k1"})
+	if err != nil {
+		t.Fatalf("建帖失败: %v", err)
+	}
+	// 过期轮次（当前为 0）应被拒绝，而不是 200 queued。
+	if _, err := repo.EnqueueWithIntent(ctx, id, 999, nil); !errors.Is(err, ErrControlInvalid) {
+		t.Fatalf("过期轮次应返回 ErrControlInvalid，实得 %v", err)
+	}
+}

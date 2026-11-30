@@ -295,7 +295,7 @@ async function publish(): Promise<void> {
       progress.value = { done: index + 1, total: draftState.images.length }
     }
     // 详情页选择发布方式后，提交时写入最终意图（仅存图传空串）。
-    await commitPost(postID, draftState.meta.publishIntent === 'auto' ? 'auto' : '')
+    await commitPost(postID, draftState.meta.publishIntent === 'auto' ? 'auto' : '', uploadRound)
     notice.value = '已提交，正在后台存图与发布'
     clearDraft()
     if (props.embedded) {

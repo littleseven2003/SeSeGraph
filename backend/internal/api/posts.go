@@ -339,6 +339,7 @@ func normalizeTags(raw []string) ([]string, string) {
 // reorderImagesHandler 按有序 key 清单重排/增删条目，返回新的数量与上传轮次。
 func reorderImagesHandler(deps Deps) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 		postID, parseErr := strconv.ParseInt(c.Param("id"), 10, 64)
 		if parseErr != nil || postID <= 0 {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "帖子编号不合法"})
@@ -407,6 +408,7 @@ func editDraftHandler(deps Deps) gin.HandlerFunc {
 // saveEditDraftHandler 保存已发布图集的待提交版本，不影响公开版本。
 func saveEditDraftHandler(deps Deps) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 		postID, parseErr := strconv.ParseInt(c.Param("id"), 10, 64)
 		if parseErr != nil || postID <= 0 {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "帖子编号不合法"})

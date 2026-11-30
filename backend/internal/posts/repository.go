@@ -1767,6 +1767,16 @@ func (r *Repository) attachImage(ctx context.Context, image Image, round int) (A
 		}
 	}
 	if !useKey {
+		// 缺 item_key：若该帖已有带 key 的行（新式按 key 寻址的任务），一律拒绝按序号写，防止错写；
+		// 仅「纯旧帖（无任何 key 行，v15 未完成任务首次补占位）」允许按序号续传。
+		var keyed int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM post_images WHERE post_id = ? AND COALESCE(item_key, '') <> ''`, image.PostID).Scan(&keyed); err != nil {
+			return AttachResult{}, errors.New("读取图片记录失败")
+		}
+		if keyed > 0 {
+			return AttachResult{}, ErrItemUnknown
+		}
 		err = tx.QueryRowContext(ctx,
 			`SELECT temp_file_path, COALESCE(thumb_path, '') FROM post_images WHERE post_id = ? AND sort_order = ?`,
 			image.PostID, image.SortOrder).Scan(&previous, &previousThumb)
@@ -2055,6 +2065,87 @@ func (r *Repository) Enqueue(ctx context.Context, postID int64) ([]int, error) {
 		return missing, nil
 	}
 
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE posts SET status = ?, updated_at = CURRENT_TIMESTAMP
+		 WHERE id = ? AND COALESCE(control_state, 'running') = ?`,
+		StatusQueued, postID, ControlRunning); err != nil {
+		return nil, errors.New("更新帖子状态失败")
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, errors.New("提交入队事务失败")
+	}
+	return nil, nil
+}
+
+// EnqueueWithIntent 与 Enqueue 相同，但在同一事务内校验 upload_round 并写入发布意图：
+// 过期轮次直接拒绝（不再 200 queued），意图与入队原子生效。
+func (r *Repository) EnqueueWithIntent(ctx context.Context, postID int64, expectedRound int, intent *string) ([]int, error) {
+	tx, err := r.handle.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, errors.New("开启入队事务失败")
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var (
+		imageCount  int
+		status      string
+		control     string
+		currentRound int
+	)
+	err = tx.QueryRowContext(ctx,
+		`SELECT image_count, status, COALESCE(control_state, 'running'), COALESCE(upload_round, 0) FROM posts WHERE id = ?`,
+		postID).Scan(&imageCount, &status, &control, &currentRound)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, errors.New("读取帖子状态失败")
+	}
+	if expectedRound >= 0 && expectedRound != currentRound {
+		return nil, ErrControlInvalid
+	}
+	if status == StatusQueued {
+		return nil, ErrAlreadyQueued
+	}
+	if control != ControlRunning {
+		return nil, ErrControlInvalid
+	}
+	if status != StatusUploading {
+		return nil, ErrNotUploading
+	}
+	if intent != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE posts SET publish_intent = ? WHERE id = ?`, *intent, postID); err != nil {
+			return nil, errors.New("设置发布意图失败")
+		}
+	}
+
+	rows, err := tx.QueryContext(ctx,
+		`SELECT sort_order FROM post_images WHERE post_id = ? AND status = ?`, postID, ImageStatusUploaded)
+	if err != nil {
+		return nil, errors.New("统计已上传图片失败")
+	}
+	uploaded := make(map[int]struct{}, imageCount)
+	for rows.Next() {
+		var order int
+		if err := rows.Scan(&order); err != nil {
+			rows.Close()
+			return nil, errors.New("统计已上传图片失败")
+		}
+		uploaded[order] = struct{}{}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, errors.New("统计已上传图片失败")
+	}
+	var missing []int
+	for order := 1; order <= imageCount; order++ {
+		if _, ok := uploaded[order]; !ok {
+			missing = append(missing, order)
+		}
+	}
+	if len(missing) > 0 {
+		return missing, nil
+	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE posts SET status = ?, updated_at = CURRENT_TIMESTAMP
 		 WHERE id = ? AND COALESCE(control_state, 'running') = ?`,

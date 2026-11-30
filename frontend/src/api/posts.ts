@@ -376,12 +376,15 @@ export async function fetchMediaBlob(postId: number, sortOrder: number, signal?:
 }
 
 // commitPost 校验图片齐备并进入上传队列。
-export async function commitPost(postId: number, publishIntent?: 'auto' | ''): Promise<CommitResult> {
-  // 草稿详情页可在此写入最终发布方式；不传则沿用建帖时保存的意图。
+export async function commitPost(postId: number, publishIntent?: 'auto' | '', uploadRound?: number): Promise<CommitResult> {
+  // 草稿详情页可在此写入最终发布方式与当前上传轮次；过期轮次的提交会被后端 409 拒绝。
   const init: RequestInit = { method: 'POST' }
-  if (publishIntent !== undefined) {
+  if (publishIntent !== undefined || uploadRound !== undefined) {
     init.headers = { 'Content-Type': 'application/json' }
-    init.body = JSON.stringify({ publish_intent: publishIntent })
+    const body: { publish_intent?: 'auto' | ''; upload_round?: number } = {}
+    if (publishIntent !== undefined) body.publish_intent = publishIntent
+    if (uploadRound !== undefined) body.upload_round = uploadRound
+    init.body = JSON.stringify(body)
   }
   const response = await adminRequest(`/api/posts/${postId}/commit`, init)
   return (await response.json()) as CommitResult

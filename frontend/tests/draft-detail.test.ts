@@ -18,7 +18,7 @@ test('草稿编辑器支持内嵌、复用已建私有草稿并提交时写入�
   assert.ok(draft.includes('defineProps<{ embedded?: boolean }>()'), '支持内嵌渲染')
   assert.ok(draft.includes('let postID = draftState.postId'), '复用已建草稿帖')
   assert.ok(draft.includes('if (postID <= 0) {'), '仅在未绑定帖子时新建')
-  assert.ok(draft.includes("commitPost(postID, draftState.meta.publishIntent === 'auto' ? 'auto' : '')"), '提交时写入最终发布意图')
+  assert.ok(draft.includes("commitPost(postID, draftState.meta.publishIntent === 'auto' ? 'auto' : '', uploadRound)"), '提交时写入最终发布意图与轮次')
   assert.ok(draft.includes('if (props.embedded)'), '内嵌时提交后回详情页')
   assert.ok(draft.includes('<AppHeader v-if="!props.embedded" />'), '内嵌时隐藏自带页头')
 })
