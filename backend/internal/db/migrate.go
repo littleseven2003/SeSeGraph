@@ -8,7 +8,7 @@ import (
 )
 
 // SchemaVersion 是当前代码期望的数据库结构版本，写入 SQLite 的 user_version。
-const SchemaVersion = 16
+const SchemaVersion = 17
 
 // schemaStatements 是首次建库所需的语句，顺序即执行顺序。
 var schemaStatements = []string{
@@ -64,6 +64,18 @@ var schemaStatements = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_post_images_post_id ON post_images(post_id, sort_order)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS idx_post_images_short_code ON post_images(short_code)`,
+	`CREATE TABLE IF NOT EXISTS post_edit_drafts (
+		post_id INTEGER PRIMARY KEY,
+		title TEXT DEFAULT '',
+		description TEXT DEFAULT '',
+		author_name TEXT DEFAULT '',
+		tags_json TEXT DEFAULT '[]',
+		keys_json TEXT DEFAULT '[]',
+		cover_sort_order INTEGER NOT NULL DEFAULT 0,
+		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+		updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+		FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
+	)`,
 	`CREATE TABLE IF NOT EXISTS tags (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		name TEXT NOT NULL UNIQUE

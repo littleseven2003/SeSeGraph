@@ -332,6 +332,68 @@ func (r *Repository) ReorderImages(ctx context.Context, postID int64, keys []str
 	return result, nil
 }
 
+// EditDraft 是已发布图集的待提交版本：元信息 + 有序条目清单 + 封面。
+// 编辑先保存到 post_edit_drafts，访客仍看公开版本；确认后才走发布修改。
+type EditDraft struct {
+	PostID         int64
+	Title          string
+	Description    string
+	AuthorName     string
+	Tags           []string
+	Keys           []string
+	CoverSortOrder int
+}
+
+// SaveEditDraft 写入或更新待提交版本（不影响公开版本）。
+func (r *Repository) SaveEditDraft(ctx context.Context, draft EditDraft) error {
+	tagsJSON, err := json.Marshal(draft.Tags)
+	if err != nil {
+		return errors.New("编码标签失败")
+	}
+	keysJSON, err := json.Marshal(draft.Keys)
+	if err != nil {
+		return errors.New("编码条目清单失败")
+	}
+	_, err = r.handle.ExecContext(ctx,
+		`INSERT INTO post_edit_drafts (post_id, title, description, author_name, tags_json, keys_json, cover_sort_order, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+		 ON CONFLICT(post_id) DO UPDATE SET
+			title = excluded.title, description = excluded.description, author_name = excluded.author_name,
+			tags_json = excluded.tags_json, keys_json = excluded.keys_json, cover_sort_order = excluded.cover_sort_order,
+			updated_at = CURRENT_TIMESTAMP`,
+		draft.PostID, draft.Title, draft.Description, draft.AuthorName, string(tagsJSON), string(keysJSON), draft.CoverSortOrder)
+	if err != nil {
+		return errors.New("保存待提交版本失败")
+	}
+	return nil
+}
+
+// GetEditDraft 读取待提交版本；不存在时 found=false。
+func (r *Repository) GetEditDraft(ctx context.Context, postID int64) (EditDraft, bool, error) {
+	var tagsJSON, keysJSON string
+	draft := EditDraft{PostID: postID}
+	err := r.handle.QueryRowContext(ctx,
+		`SELECT title, description, author_name, tags_json, keys_json, cover_sort_order FROM post_edit_drafts WHERE post_id = ?`,
+		postID).Scan(&draft.Title, &draft.Description, &draft.AuthorName, &tagsJSON, &keysJSON, &draft.CoverSortOrder)
+	if errors.Is(err, sql.ErrNoRows) {
+		return EditDraft{}, false, nil
+	}
+	if err != nil {
+		return EditDraft{}, false, errors.New("读取待提交版本失败")
+	}
+	_ = json.Unmarshal([]byte(tagsJSON), &draft.Tags)
+	_ = json.Unmarshal([]byte(keysJSON), &draft.Keys)
+	return draft, true, nil
+}
+
+// DeleteEditDraft 丢弃待提交版本（取消编辑或发布完成后）。
+func (r *Repository) DeleteEditDraft(ctx context.Context, postID int64) error {
+	if _, err := r.handle.ExecContext(ctx, `DELETE FROM post_edit_drafts WHERE post_id = ?`, postID); err != nil {
+		return errors.New("删除待提交版本失败")
+	}
+	return nil
+}
+
 // SetPublishIntent 在帖子仍处于上传中时写入发布意图，供提交入队时决定是否自动发布。
 // 草稿在详情页选择发布方式后、真正提交前调用；其它状态不覆盖，返回影响行数为 0 不视为错误。
 func (r *Repository) SetPublishIntent(ctx context.Context, postID int64, intent string) error {

@@ -366,3 +366,75 @@ func reorderImagesHandler(deps Deps) gin.HandlerFunc {
 		c.JSON(http.StatusOK, gin.H{"image_count": result.ImageCount, "upload_round": result.UploadRound})
 	}
 }
+
+// editDraftHandler 读取已发布图集的待提交版本（编辑态初值）。
+func editDraftHandler(deps Deps) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		postID, parseErr := strconv.ParseInt(c.Param("id"), 10, 64)
+		if parseErr != nil || postID <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "帖子编号不合法"})
+			return
+		}
+		draft, found, err := deps.Posts.GetEditDraft(c.Request.Context(), postID)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "读取待提交版本失败"})
+			return
+		}
+		if !found {
+			c.JSON(http.StatusNotFound, gin.H{"error": "没有待提交版本"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"title": draft.Title, "description": draft.Description, "author_name": draft.AuthorName,
+			"tags": draft.Tags, "keys": draft.Keys, "cover_sort_order": draft.CoverSortOrder,
+		})
+	}
+}
+
+// saveEditDraftHandler 保存已发布图集的待提交版本，不影响公开版本。
+func saveEditDraftHandler(deps Deps) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		postID, parseErr := strconv.ParseInt(c.Param("id"), 10, 64)
+		if parseErr != nil || postID <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "帖子编号不合法"})
+			return
+		}
+		var req struct {
+			Title          string   `json:"title"`
+			Description    string   `json:"description"`
+			AuthorName     string   `json:"author_name"`
+			Tags           []string `json:"tags"`
+			Keys           []string `json:"keys"`
+			CoverSortOrder int      `json:"cover_sort_order"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求格式不正确"})
+			return
+		}
+		draft := posts.EditDraft{
+			PostID: postID, Title: strings.TrimSpace(req.Title), Description: req.Description,
+			AuthorName: strings.TrimSpace(req.AuthorName), Tags: req.Tags, Keys: req.Keys, CoverSortOrder: req.CoverSortOrder,
+		}
+		if err := deps.Posts.SaveEditDraft(c.Request.Context(), draft); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "保存待提交版本失败"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	}
+}
+
+// deleteEditDraftHandler 丢弃待提交版本（取消编辑）。
+func deleteEditDraftHandler(deps Deps) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		postID, parseErr := strconv.ParseInt(c.Param("id"), 10, 64)
+		if parseErr != nil || postID <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "帖子编号不合法"})
+			return
+		}
+		if err := deps.Posts.DeleteEditDraft(c.Request.Context(), postID); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "删除待提交版本失败"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	}
+}
