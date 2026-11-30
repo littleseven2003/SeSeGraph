@@ -315,9 +315,12 @@ func (r *Repository) GalleryDetail(ctx context.Context, id int64) (*GalleryDetai
 // galleryImages 读取详情的图片清单，按序号升序。
 func (r *Repository) galleryImages(ctx context.Context, postID int64) ([]GalleryImage, error) {
 	rows, err := r.handle.QueryContext(ctx,
-		`SELECT sort_order, short_code, mime_type, file_size, status,
-		        COALESCE(media_version, ''), COALESCE(thumb_path, '')
-		 FROM post_images WHERE post_id = ? ORDER BY sort_order`, postID)
+		`SELECT i.sort_order, i.short_code, i.mime_type, i.file_size, i.status,
+		        COALESCE(i.media_version, ''), COALESCE(i.thumb_path, '')
+		 FROM post_images i
+		 JOIN posts p ON p.id = i.post_id
+		 JOIN post_version_images m ON m.post_id = i.post_id AND m.image_id = i.id AND m.version = p.public_version
+		 WHERE i.post_id = ? ORDER BY m.sort_order`, postID)
 	if err != nil {
 		return nil, errors.New("读取图片清失败")
 	}

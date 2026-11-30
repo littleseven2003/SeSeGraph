@@ -610,3 +610,52 @@ func TestCreateWithImagesWritesVersionMembers(t *testing.T) {
 		t.Fatalf("公开读图帖子 = %d，期望 %d", img.PostID, id)
 	}
 }
+
+func TestApplyEditDraftSwitchesPublicVersionMembers(t *testing.T) {
+	repo := newTestRepository(t)
+	ctx := context.Background()
+	id, err := repo.CreateWithImages(ctx, Post{Title: "原版", ImageCount: 2, UploadMode: "photo", Status: StatusUploading}, []string{"k1", "k2"})
+	if err != nil {
+		t.Fatalf("建帖失败: %v", err)
+	}
+	mustExec := func(q string, args ...any) {
+		if _, e := repo.handle.ExecContext(ctx, q, args...); e != nil {
+			t.Fatalf("执行失败: %v", e)
+		}
+	}
+	mustExec(`UPDATE post_images SET status = ?, remote_file_id = 'f' WHERE post_id = ?`, ImageStatusStored, id)
+	mustExec(`UPDATE posts SET is_public = 1, status = ? WHERE id = ?`, StatusCompleted, id)
+	var code1, code2 string
+	_ = repo.handle.QueryRowContext(ctx, `SELECT short_code FROM post_images WHERE post_id=? AND item_key='k1'`, id).Scan(&code1)
+	_ = repo.handle.QueryRowContext(ctx, `SELECT short_code FROM post_images WHERE post_id=? AND item_key='k2'`, id).Scan(&code2)
+	if _, err := repo.PublicImage(ctx, code2); err != nil {
+		t.Fatalf("切前 k2 应可读: %v", err)
+	}
+	// 待提交版本：保留 k1、移除 k2、新增 k3。
+	if err := repo.SaveEditDraft(ctx, EditDraft{PostID: id, Title: "新版", Keys: []string{"k1", "k3"}, Tags: []string{}}); err != nil {
+		t.Fatalf("保存待提交版本失败: %v", err)
+	}
+	if _, err := repo.ApplyEditDraft(ctx, id); err != nil {
+		t.Fatalf("应用版本失败: %v", err)
+	}
+	// 保留项短码不变、仍可读。
+	if _, err := repo.PublicImage(ctx, code1); err != nil {
+		t.Fatalf("切后 k1 应仍可读: %v", err)
+	}
+	// 被移除项切换后不可读。
+	if _, err := repo.PublicImage(ctx, code2); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("切后 k2 应 404，实得 %v", err)
+	}
+	// 新增项在存图后按新短码可读。
+	mustExec(`UPDATE post_images SET status = ?, remote_file_id = 'f3' WHERE post_id = ? AND item_key = 'k3'`, ImageStatusStored, id)
+	var code3 string
+	_ = repo.handle.QueryRowContext(ctx, `SELECT short_code FROM post_images WHERE post_id=? AND item_key='k3'`, id).Scan(&code3)
+	if _, err := repo.PublicImage(ctx, code3); err != nil {
+		t.Fatalf("切后新增 k3 存图应可读: %v", err)
+	}
+	var pv int
+	_ = repo.handle.QueryRowContext(ctx, `SELECT public_version FROM posts WHERE id=?`, id).Scan(&pv)
+	if pv == 0 {
+		t.Fatalf("public_version 应已切换，实为 %d", pv)
+	}
+}

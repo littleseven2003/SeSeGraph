@@ -410,9 +410,10 @@ func (r *Repository) DeleteEditDraft(ctx context.Context, postID int64) error {
 	return nil
 }
 
-// ApplyEditDraft 把待提交版本切换为当前版本：单事务内按 key 增删/重排媒体、
-// 更新元信息/封面/计数并清空草稿，保证版本切换原子。访客在提交前看到旧版本。
-// 媒体增删：保留项沿用原行，新增 key 建 pending 行（后续上传），移除项删除（短码在切换后失效）。
+// ApplyEditDraft 把待提交版本应用为新公开版本：在同一事务里为「新版本」写成员行
+//（未改动图复用原 image_id/短码、新图建 post_images 行、移除项不写新版本成员），
+// 全部就绪后原子把 posts.public_version 切到新版本。旧版本成员行保留作回滚，不物理删。
+// 公开查询按 public_version JOIN 成员表：切换前访客看旧版本，切换后看新版本。
 func (r *Repository) ApplyEditDraft(ctx context.Context, postID int64) (ReorderResult, error) {
 	var result ReorderResult
 	tx, err := r.handle.BeginTx(ctx, nil)
@@ -448,45 +449,52 @@ func (r *Repository) ApplyEditDraft(ctx context.Context, postID int64) (ReorderR
 		seen[trimmed] = true
 	}
 
-	rows, err := tx.QueryContext(ctx,
-		`SELECT item_key, COALESCE(temp_file_path, ''), COALESCE(thumb_path, '') FROM post_images WHERE post_id = ?`, postID)
+	var publicVersion, draftVersion int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COALESCE(public_version, 0), COALESCE(draft_version, 0) FROM posts WHERE id = ?`, postID).
+		Scan(&publicVersion, &draftVersion); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return result, ErrNotFound
+		}
+		return result, errors.New("读取版本信息失败")
+	}
+	newVersion := publicVersion
+	if draftVersion > newVersion {
+		newVersion = draftVersion
+	}
+	newVersion++
+
+	rows, err := tx.QueryContext(ctx, `SELECT id, item_key FROM post_images WHERE post_id = ?`, postID)
 	if err != nil {
 		return result, errors.New("读取现有条目失败")
 	}
-	type rowInfo struct{ temp, thumb string }
-	existing := make(map[string]rowInfo)
+	existing := make(map[string]int64)
 	for rows.Next() {
-		var key, temp, thumb string
-		if scanErr := rows.Scan(&key, &temp, &thumb); scanErr != nil {
+		var id int64
+		var key string
+		if scanErr := rows.Scan(&id, &key); scanErr != nil {
 			rows.Close()
 			return result, errors.New("读取现有条目失败")
 		}
-		existing[key] = rowInfo{temp: temp, thumb: thumb}
+		existing[key] = id
 	}
 	rows.Close()
 
-	for key, info := range existing {
-		if seen[key] {
-			continue
-		}
-		if _, delErr := tx.ExecContext(ctx, `DELETE FROM post_images WHERE post_id = ? AND item_key = ?`, postID, key); delErr != nil {
-			return result, errors.New("删除条目失败")
-		}
-		if info.temp != "" {
-			result.RemovedTemp = append(result.RemovedTemp, info.temp)
-		}
-		if info.thumb != "" {
-			result.RemovedThumb = append(result.RemovedThumb, info.thumb)
-		}
+	// 物理 sort_order 需在帖内唯一（有唯一索引）；新版本新图用 MAX+1 递增占位，
+	// 对外展示顺序统一由成员表 post_version_images.sort_order 决定。
+	var maxSort int
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(sort_order), 0) FROM post_images WHERE post_id = ?`, postID).Scan(&maxSort); err != nil {
+		return result, errors.New("读取序号失败")
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE post_images SET sort_order = -id WHERE post_id = ?`, postID); err != nil {
-		return result, errors.New("重排条目失败")
-	}
-	for index, key := range keys {
+	nextSort := maxSort
+
+	for order, key := range keys {
 		trimmed := strings.TrimSpace(key)
-		if _, ok := existing[trimmed]; ok {
-			if _, err := tx.ExecContext(ctx, `UPDATE post_images SET sort_order = ? WHERE post_id = ? AND item_key = ?`, index+1, postID, trimmed); err != nil {
-				return result, errors.New("重排条目失败")
+		if id, ok := existing[trimmed]; ok {
+			if _, err := tx.ExecContext(ctx,
+				`INSERT OR IGNORE INTO post_version_images (post_id, version, image_id, sort_order) VALUES (?, ?, ?, ?)`,
+				postID, newVersion, id, order+1); err != nil {
+				return result, errors.New("写入版本成员失败")
 			}
 			continue
 		}
@@ -494,26 +502,41 @@ func (r *Repository) ApplyEditDraft(ctx context.Context, postID int64) (ReorderR
 		if codeErr != nil {
 			return result, codeErr
 		}
-		version, versionErr := newMediaVersion()
+		mediaVersion, versionErr := newMediaVersion()
 		if versionErr != nil {
 			return result, versionErr
 		}
-		if _, err := tx.ExecContext(ctx,
+		nextSort++
+		inserted, execErr := tx.ExecContext(ctx,
 			`INSERT INTO post_images (post_id, sort_order, item_key, short_code, mime_type, file_size, temp_file_path, status, media_version)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			postID, index+1, trimmed, code, "image/jpeg", 0, "", "pending", version,
-		); err != nil {
+			postID, nextSort, trimmed, code, "image/jpeg", 0, "", "pending", mediaVersion)
+		if execErr != nil {
+			return result, fmt.Errorf("新增条目失败: %w", execErr)
+		}
+		imageID, idErr := inserted.LastInsertId()
+		if idErr != nil {
 			return result, errors.New("新增条目失败")
 		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM post_version_images WHERE image_id = ? AND version = 0`, imageID); err != nil {
+			return result, errors.New("写入版本成员失败")
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT OR IGNORE INTO post_version_images (post_id, version, image_id, sort_order) VALUES (?, ?, ?, ?)`,
+			postID, newVersion, imageID, order+1); err != nil {
+			return result, errors.New("写入版本成员失败")
+		}
 	}
+
 	coverOrder := 0
 	if cover >= 1 && cover <= len(keys) {
 		coverOrder = cover
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE posts SET title = ?, description = ?, author_name = ?, image_count = ?, cover_sort_order = ?, upload_round = upload_round + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-		title, description, author, len(keys), coverOrder, postID); err != nil {
-		return result, errors.New("更新帖子失败")
+		`UPDATE posts SET title = ?, description = ?, author_name = ?, image_count = ?, cover_sort_order = ?,
+			public_version = ?, draft_version = ?, upload_round = upload_round + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+		title, description, author, len(keys), coverOrder, newVersion, newVersion, postID); err != nil {
+		return result, errors.New("切换公开版本失败")
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM post_tags WHERE post_id = ?`, postID); err != nil {
 		return result, errors.New("更新标签失败")
