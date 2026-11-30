@@ -231,25 +231,26 @@ async function publish(): Promise<void> {
       })
       postID = created.id
     }
-    // 编辑后按有序 key 清单同步服务端条目（增删/排序），并取新上传轮次；
-    // 草稿阶段无 Worker 在途，可直接重排；已入队的任务在暂停后才允许（后端校验）。
-    let uploadRound = 0
-    try {
-      const reordered = await reorderImages(postID, draftState.images.map((image) => image.key), coverIndex.value + 1)
-      uploadRound = reordered.upload_round
-    } catch {
-      uploadRound = 0
-    }
-    // 续传按稳定条目身份跳过已接收/已存图的项，只补缺失，避免重复上传。
+    // 先读服务端进度：既用于按 key 跳过已接收项，也提供当前 upload_round 供重排复核（避免旧轮重排）。
     const doneKeys = new Set<string>()
+    let serverRound = 0
     try {
       const serverProgress = await fetchProgress(postID)
+      serverRound = serverProgress.upload_round
       for (const item of serverProgress.images) {
         const key = item.item_key ?? ''
         if (key !== '' && (item.status === 'uploaded' || item.status === 'stored')) doneKeys.add(key)
       }
     } catch {
       // 读不到进度时按全量上传兜底。
+    }
+    // 编辑后按有序 key 清单同步服务端条目（增删/排序），带当前轮次复核，并取新上传轮次。
+    let uploadRound = 0
+    try {
+      const reordered = await reorderImages(postID, draftState.images.map((image) => image.key), coverIndex.value + 1, serverRound)
+      uploadRound = reordered.upload_round
+    } catch {
+      uploadRound = 0
     }
     for (const [index, image] of draftState.images.entries()) {
       const payload = payloads[index]

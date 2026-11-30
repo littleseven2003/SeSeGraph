@@ -155,11 +155,11 @@ export interface ReorderResult {
   image_count: number
   upload_round: number
 }
-export async function reorderImages(postId: number, keys: string[], coverSortOrder: number): Promise<ReorderResult> {
+export async function reorderImages(postId: number, keys: string[], coverSortOrder: number, uploadRound: number): Promise<ReorderResult> {
   const response = await adminRequest(`/api/posts/${postId}/images/reorder`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ keys, cover_sort_order: coverSortOrder }),
+    body: JSON.stringify({ keys, cover_sort_order: coverSortOrder, upload_round: uploadRound }),
   })
   return (await response.json()) as ReorderResult
 }

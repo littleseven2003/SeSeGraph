@@ -659,7 +659,7 @@ async function compressForSubmit(
 
 // snapshotFiles 按原文件名与原始体积生成续传快照，压缩不改变匹配依据。
 function snapshotFiles(): SnapshotFile[] {
-  return tiles.value.map((tile) => ({ name: tile.name, size: tile.sourceSize ?? tile.size }))
+  return tiles.value.map((tile) => ({ name: tile.name, size: tile.sourceSize ?? tile.size, itemKey: tile.id }))
 }
 
 function releaseTiles(items: WorkbenchTile[]): void {

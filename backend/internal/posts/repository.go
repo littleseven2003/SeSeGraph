@@ -223,9 +223,12 @@ type ReorderResult struct {
 // ReorderImages 按有序 key 清单重排条目：保留现有行、删除不在清单里的行、为新增 key 建 pending 行，
 // 用临时负偏移避免唯一约束冲突后写回连续 1..N，并更新总数/封面序号/轮次。
 // 仅在上传中（尚未入队）或已暂停时允许编辑；入队/发布中未暂停返回 ErrNotUploading。
-func (r *Repository) ReorderImages(ctx context.Context, postID int64, keys []string, coverSortOrder int) (ReorderResult, error) {
+func (r *Repository) ReorderImages(ctx context.Context, postID int64, keys []string, coverSortOrder int, expectedRound int) (ReorderResult, error) {
 	if len(keys) == 0 {
 		return ReorderResult{}, errors.New("条目不能为空")
+	}
+	if len(keys) > 500 {
+		return ReorderResult{}, errors.New("条目数量超过上限")
 	}
 	seen := make(map[string]bool, len(keys))
 	for _, key := range keys {
@@ -254,6 +257,10 @@ func (r *Repository) ReorderImages(ctx context.Context, postID int64, keys []str
 	}
 	if !(status == StatusUploading || control == ControlPaused) {
 		return ReorderResult{}, ErrNotUploading
+	}
+	// 轮次复核：请求必须基于当前轮次，避免旧标签页在任务恢复后按过期清单重排。
+	if expectedRound >= 0 && expectedRound != currentRound {
+		return ReorderResult{}, ErrControlInvalid
 	}
 
 	rows, err := tx.QueryContext(ctx,
@@ -570,6 +577,64 @@ func (r *Repository) Create(ctx context.Context, post Post) (int64, error) {
 	}
 	if err := attachTags(ctx, tx, id, post.Tags); err != nil {
 		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, errors.New("保存帖子失败")
+	}
+	return id, nil
+}
+
+// CreateWithImages 与 Create 相同，但在同一事务内按有序 keys 预建 pending 条目行，
+// 保证「建帖 + 条目清单」原子生效：要么都成功，要么都不写。
+func (r *Repository) CreateWithImages(ctx context.Context, post Post, keys []string) (int64, error) {
+	if post.UploadMode == "" {
+		post.UploadMode = "photo"
+	}
+	if post.Status == "" {
+		post.Status = StatusUploading
+	}
+	tx, err := r.handle.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, errors.New("保存帖子失败")
+	}
+	defer func() { _ = tx.Rollback() }()
+	result, err := tx.ExecContext(ctx,
+		`INSERT INTO posts (title, description, author_name, cover_thumb_path, image_count, upload_mode, status,
+		                    compressed_count, publish_intent, publish_path_mode, publish_slug)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		post.Title, post.Description, post.AuthorName, post.CoverThumbPath, post.ImageCount, post.UploadMode, post.Status,
+		post.CompressedCount, post.PublishIntent, post.PublishPathMode, post.PublishSlug,
+	)
+	if err != nil {
+		return 0, errors.New("保存帖子失败")
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		return 0, errors.New("保存帖子失败")
+	}
+	if err := attachTags(ctx, tx, id, post.Tags); err != nil {
+		return 0, err
+	}
+	for index, key := range keys {
+		trimmed := strings.TrimSpace(key)
+		if trimmed == "" {
+			return 0, errors.New("条目身份不能为空")
+		}
+		code, codeErr := newShortCode()
+		if codeErr != nil {
+			return 0, codeErr
+		}
+		version, versionErr := newMediaVersion()
+		if versionErr != nil {
+			return 0, versionErr
+		}
+		if _, execErr := tx.ExecContext(ctx,
+			`INSERT INTO post_images (post_id, sort_order, item_key, short_code, mime_type, file_size, temp_file_path, status, media_version)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, index+1, trimmed, code, "image/jpeg", 0, "", "pending", version,
+		); execErr != nil {
+			return 0, errors.New("预建条目失败")
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, errors.New("保存帖子失败")
@@ -1531,9 +1596,10 @@ func (r *Repository) attachImage(ctx context.Context, image Image, round int) (A
 			`SELECT temp_file_path, COALESCE(thumb_path, '') FROM post_images WHERE post_id = ? AND item_key = ?`,
 			image.PostID, image.ItemKey).Scan(&previous, &previousThumb)
 		if errors.Is(err, sql.ErrNoRows) {
-			useKey = false
-			err = nil
-		} else if err != nil {
+			// 未知/已删/跨帖 key 直接拒绝，绝不回退按序号覆盖，避免传错图。
+			return AttachResult{}, ErrItemUnknown
+		}
+		if err != nil {
 			return AttachResult{}, errors.New("读取图片记录失败")
 		}
 	}

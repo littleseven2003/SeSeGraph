@@ -236,7 +236,7 @@ func createPostHandler(deps Deps) gin.HandlerFunc {
 			}
 		}
 
-		id, err := deps.Posts.Create(c.Request.Context(), posts.Post{
+		post := posts.Post{
 			Title:           title,
 			Description:     req.Description,
 			AuthorName:      strings.TrimSpace(req.AuthorName),
@@ -248,7 +248,15 @@ func createPostHandler(deps Deps) gin.HandlerFunc {
 			PublishPathMode: freezeMode,
 			PublishSlug:     freezeSlug,
 			Tags:            tags,
-		})
+		}
+		var id int64
+		var err error
+		if len(req.ItemKeys) > 0 {
+			// 建帖与条目清单在同一事务原子完成，避免「有 key 校验、无占位行」导致上传无法按 key 落位。
+			id, err = deps.Posts.CreateWithImages(c.Request.Context(), post, req.ItemKeys)
+		} else {
+			id, err = deps.Posts.Create(c.Request.Context(), post)
+		}
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "创建帖子失败"})
 			return
@@ -339,12 +347,17 @@ func reorderImagesHandler(deps Deps) gin.HandlerFunc {
 		var req struct {
 			Keys           []string `json:"keys"`
 			CoverSortOrder int      `json:"cover_sort_order"`
+			UploadRound    int      `json:"upload_round"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "请求格式不正确"})
 			return
 		}
-		result, err := deps.Posts.ReorderImages(c.Request.Context(), postID, req.Keys, req.CoverSortOrder)
+		if len(req.Keys) == 0 || len(req.Keys) > 500 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "条目清单为空或超过上限"})
+			return
+		}
+		result, err := deps.Posts.ReorderImages(c.Request.Context(), postID, req.Keys, req.CoverSortOrder, req.UploadRound)
 		switch {
 		case errors.Is(err, posts.ErrNotFound):
 			c.JSON(http.StatusNotFound, gin.H{"error": "帖子不存在"})
@@ -409,6 +422,10 @@ func saveEditDraftHandler(deps Deps) gin.HandlerFunc {
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "请求格式不正确"})
+			return
+		}
+		if len(req.Keys) > 500 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "条目数量超过上限"})
 			return
 		}
 		draft := posts.EditDraft{

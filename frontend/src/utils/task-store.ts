@@ -27,6 +27,8 @@ function readSnapshot(storage: StorageLike | null, key: string): TaskSnapshot | 
 export interface SnapshotFile {
   name: string
   size: number
+  /** 稳定条目身份；续传时用于按 item_key 对齐，避免删中间项后错传。 */
+  itemKey?: string
 }
 
 // 任务快照，files 的顺序即服务端 sort_order 顺序。
