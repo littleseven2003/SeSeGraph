@@ -185,6 +185,7 @@ export async function updateDraftMeta(postId: number, payload: {
   upload_mode: string
   tags: string[]
   cover_sort_order: number
+  cover_thumbnail?: string
 }): Promise<void> {
   await adminRequest(`/api/posts/${postId}/draft-meta`, {
     method: 'PUT',

@@ -764,3 +764,37 @@ func TestEnqueueWithIntentRejectsStaleRound(t *testing.T) {
 		t.Fatalf("过期轮次应返回 ErrControlInvalid，实得 %v", err)
 	}
 }
+
+func TestPublishInfoUsesVersionMemberOrder(t *testing.T) {
+	repo := newTestRepository(t)
+	ctx := context.Background()
+	id, err := repo.CreateWithImages(ctx, Post{Title: "原", ImageCount: 2, UploadMode: "photo", Status: StatusUploading}, []string{"k1", "k2"})
+	if err != nil {
+		t.Fatalf("建帖失败: %v", err)
+	}
+	exec := func(q string, args ...any) {
+		if _, e := repo.handle.ExecContext(ctx, q, args...); e != nil {
+			t.Fatalf("执行失败: %v", e)
+		}
+	}
+	exec(`UPDATE post_images SET status=?, remote_file_id='f' WHERE post_id=?`, ImageStatusStored, id)
+	exec(`UPDATE posts SET is_public=1, status=? WHERE id=?`, StatusCompleted, id)
+	if err := repo.SaveEditDraft(ctx, EditDraft{PostID: id, Title: "新", Keys: []string{"k1", "k3"}, Tags: []string{}}); err != nil {
+		t.Fatalf("保存失败: %v", err)
+	}
+	if _, err := repo.ApplyEditDraft(ctx, id); err != nil {
+		t.Fatalf("应用失败: %v", err)
+	}
+	exec(`UPDATE post_images SET status=?, remote_file_id='f3' WHERE post_id=? AND item_key='k3'`, ImageStatusStored, id)
+	info, err := repo.PublishInfo(ctx, id)
+	if err != nil {
+		t.Fatalf("读取发布信息失败: %v", err)
+	}
+	keys := make([]string, 0, len(info.Images))
+	for _, image := range info.Images {
+		keys = append(keys, image.ItemKey)
+	}
+	if len(keys) != 2 || keys[0] != "k1" || keys[1] != "k3" {
+		t.Fatalf("发布取图顺序 = %v，期望 [k1 k3]（不含已删 k2、按成员顺序）", keys)
+	}
+}

@@ -1546,8 +1546,11 @@ func (r *Repository) PublishInfo(ctx context.Context, postID int64) (*PublishInf
 		}
 	}
 	rows, err := r.handle.QueryContext(ctx,
-		`SELECT id, sort_order, item_key, short_code, mime_type, file_size, temp_file_path, status, error_message
-		 FROM post_images WHERE post_id = ? AND status = ? ORDER BY sort_order`,
+		`SELECT i.id, m.sort_order, i.item_key, i.short_code, i.mime_type, i.file_size, i.temp_file_path, i.status, i.error_message
+		 FROM post_images i
+		 JOIN posts p ON p.id = i.post_id
+		 JOIN post_version_images m ON m.post_id = i.post_id AND m.image_id = i.id AND m.version = p.public_version
+		 WHERE i.post_id = ? AND i.status = ? ORDER BY m.sort_order`,
 		postID, ImageStatusStored)
 	if err != nil {
 		return nil, errors.New("读取图片列表失败")

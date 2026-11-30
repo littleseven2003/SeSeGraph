@@ -84,3 +84,10 @@ test('暂停/草稿可追加媒体、续传按 itemKey 复用', () => {
   const wb = read('views/WorkbenchView.vue')
   assert.ok(wb.includes('tile.id = matched.itemKey'), '续传按持久化 itemKey 复用')
 })
+
+test('预建草稿提交时一并写回实际封面图', () => {
+  const dv = read('views/DraftView.vue')
+  assert.ok(dv.includes('cover_thumbnail: coverShot !== null ? coverShot.dataUrl'), '封面缩略图随草稿写回')
+  const api = read('api/posts.ts')
+  assert.ok(api.includes('cover_thumbnail?: string'), '草稿接口带封面字段')
+})

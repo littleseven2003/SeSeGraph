@@ -252,6 +252,8 @@ async function publish(): Promise<void> {
       postID = created.id
     }
     // 草稿阶段把标题/说明/作者/画质/标签/封面完整写回服务端：预建草稿后补全的元信息不能只留在内存。
+    const coverChosen = draftState.images[coverIndex.value]
+    const coverShot = coverChosen !== undefined ? await makeCoverFromMedia(coverChosen.file) : null
     await updateDraftMeta(postID, {
       title: draftState.meta.title.trim(),
       description: draftState.meta.description,
@@ -259,6 +261,7 @@ async function publish(): Promise<void> {
       upload_mode: draftState.meta.uploadMode,
       tags: splitTags(draftState.meta.tags),
       cover_sort_order: coverIndex.value + 1,
+      cover_thumbnail: coverShot !== null ? coverShot.dataUrl : '',
     })
     // 先读服务端进度：既用于按 key 跳过已接收项，也提供当前 upload_round 供重排复核（避免旧轮重排）。
     const doneKeys = new Set<string>()

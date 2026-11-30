@@ -500,9 +500,15 @@ func updateDraftMetaHandler(deps Deps) gin.HandlerFunc {
 			UploadMode     string   `json:"upload_mode"`
 			Tags           []string `json:"tags"`
 			CoverSortOrder int      `json:"cover_sort_order"`
+			CoverThumbnail string   `json:"cover_thumbnail"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "请求格式不正确"})
+			return
+		}
+		cover, decodeErr := decodeCover(req.CoverThumbnail)
+		if decodeErr != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "封面缩略图不合法或过大"})
 			return
 		}
 		title := strings.TrimSpace(req.Title)
@@ -529,6 +535,18 @@ func updateDraftMetaHandler(deps Deps) gin.HandlerFunc {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "更新草稿失败"})
 			}
 			return
+		}
+				// 草稿阶段一并写回实际封面图（不只字段），避免提交后封面缺失。
+		if len(cover) > 0 && req.CoverSortOrder > 0 {
+			coverPath, saveErr := posts.SaveCover(deps.DataDir, postID, cover)
+			if saveErr != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "保存封面失败"})
+				return
+			}
+			if setErr := deps.Posts.SetCoverSelection(c.Request.Context(), postID, req.CoverSortOrder, coverPath); setErr != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "保存封面失败"})
+				return
+			}
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	}
