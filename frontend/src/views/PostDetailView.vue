@@ -2,6 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppHeader from '../components/AppHeader.vue'
+import DraftView from './DraftView.vue'
+import { draftState } from '../stores/draft.ts'
 import TaskStageBar from '../components/tasks/TaskStageBar.vue'
 import {
   deletePost,
@@ -27,6 +29,8 @@ const route = useRoute()
 const router = useRouter()
 
 const postId = computed(() => Number(route.params.id))
+// 从导入页建立的私有草稿绑定到当前帖时，详情页直接复用草稿编辑器渲染（左媒体网格+右元信息/画质/封面/发布方式）。
+const draftBound = computed(() => draftState.postId > 0 && draftState.postId === postId.value && draftState.images.length > 0)
 const detail = ref<PostDetail | null>(null)
 const progress = ref<ServerProgress | null>(null)
 const loading = ref(true)
@@ -626,7 +630,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="min-h-full">
+  <DraftView v-if="draftBound" embedded />
+  <div v-else class="min-h-full">
     <AppHeader />
 
     <main class="mx-auto w-full max-w-[1240px] px-5 py-6">

@@ -24,6 +24,8 @@ import { blurEnabled } from '../utils/blur.ts'
 import { clearDraft, draftState, hasDraft } from '../stores/draft.ts'
 
 const router = useRouter()
+// embedded=true 时作为 /posts/:id 的草稿编辑区域内嵌渲染，隐藏自带页头与外层整页背景。
+const props = defineProps<{ embedded?: boolean }>()
 
 // 草稿页承接导入后的编辑：元信息、排序、封面、画质，确认后建任务并补传原件。
 const meta = computed<PostMeta>({
@@ -158,7 +160,8 @@ async function publish(): Promise<void> {
 
   busy.value = true
   progress.value = { done: 0, total: draftState.images.length }
-  let postID = 0
+  // 已有私有草稿帖时复用它，避免在详情页提交时再建一帖。
+  let postID = draftState.postId
   try {
     // 草稿直提与工作台共享同一套压缩策略：动图保留、关闭自动压缩则不压。
     const mode = draftState.meta.uploadMode === 'document' ? 'document' : 'photo'
@@ -204,20 +207,22 @@ async function publish(): Promise<void> {
     const chosen = draftState.images[coverIndex.value]
     // 封面必须提交 Base64 data URL：这里按导入的原件重新生成一次 400px 缩略图。
     const cover = chosen !== undefined ? await makeCoverFromMedia(chosen.file) : null
-    const created = await createPost({
-      title: draftState.meta.title.trim(),
-      description: draftState.meta.description,
-      author_name: draftState.meta.authorName.trim(),
-      upload_mode: draftState.meta.uploadMode,
-      image_count: draftState.images.length,
-      cover_thumbnail: cover !== null ? cover.dataUrl : '',
-      cover_sort_order: chosen !== undefined ? coverIndex.value + 1 : 0,
-      publish_intent: draftState.meta.publishIntent === 'auto' ? 'auto' : undefined,
-      // 与工作台同口径：进入压缩阶段的项数即压缩计数，历史任务不受影响。
-      compressed_count: draftState.images.length,
-      tags: splitTags(draftState.meta.tags),
-    })
-    postID = created.id
+    if (postID <= 0) {
+      const created = await createPost({
+        title: draftState.meta.title.trim(),
+        description: draftState.meta.description,
+        author_name: draftState.meta.authorName.trim(),
+        upload_mode: draftState.meta.uploadMode,
+        image_count: draftState.images.length,
+        cover_thumbnail: cover !== null ? cover.dataUrl : '',
+        cover_sort_order: chosen !== undefined ? coverIndex.value + 1 : 0,
+        publish_intent: draftState.meta.publishIntent === 'auto' ? 'auto' : undefined,
+        // 与工作台同口径：进入压缩阶段的项数即压缩计数，历史任务不受影响。
+        compressed_count: draftState.images.length,
+        tags: splitTags(draftState.meta.tags),
+      })
+      postID = created.id
+    }
     for (const [index, image] of draftState.images.entries()) {
       const payload = payloads[index]
       const uploaded = await uploadImage(postID, index + 1, payload.file, payload.mime, 0)
@@ -227,10 +232,16 @@ async function publish(): Promise<void> {
       }
       progress.value = { done: index + 1, total: draftState.images.length }
     }
-    await commitPost(postID)
-    notice.value = '已提交，正在后台存图与发布，可到任务页查看进度'
+    // 详情页选择发布方式后，提交时写入最终意图（仅存图传空串）。
+    await commitPost(postID, draftState.meta.publishIntent === 'auto' ? 'auto' : '')
+    notice.value = '已提交，正在后台存图与发布'
     clearDraft()
-    await router.push({ name: 'tasks' })
+    if (props.embedded) {
+      // 内嵌在 /posts/:id 时，提交后回到同一详情页看真实进度。
+      await router.replace(`/posts/${String(postID)}`)
+    } else {
+      await router.push({ name: 'tasks' })
+    }
   } catch (cause) {
     error.value = cause instanceof ApiError
       ? cause.message
@@ -244,9 +255,9 @@ async function publish(): Promise<void> {
 </script>
 
 <template>
-  <div class="min-h-dvh bg-canvas text-ink">
-    <AppHeader />
-    <main class="mx-auto w-full max-w-[1120px] px-4 pb-16 pt-8 sm:px-6">
+  <div :class="props.embedded ? '' : 'min-h-dvh bg-canvas text-ink'">
+    <AppHeader v-if="!props.embedded" />
+    <main class="mx-auto w-full max-w-[1120px] px-4 pb-16 sm:px-6" :class="props.embedded ? 'pt-2' : 'pt-8'">
       <div class="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 class="text-xl font-semibold tracking-tight">草稿</h1>

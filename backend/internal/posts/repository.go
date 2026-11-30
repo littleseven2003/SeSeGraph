@@ -165,6 +165,15 @@ func NewRepository(handle *sql.DB) *Repository {
 	return &Repository{handle: handle}
 }
 
+// SetPublishIntent 在帖子仍处于上传中时写入发布意图，供提交入队时决定是否自动发布。
+// 草稿在详情页选择发布方式后、真正提交前调用；其它状态不覆盖，返回影响行数为 0 不视为错误。
+func (r *Repository) SetPublishIntent(ctx context.Context, postID int64, intent string) error {
+	_, err := r.handle.ExecContext(ctx,
+		`UPDATE posts SET publish_intent = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = ?`,
+		intent, postID, StatusUploading)
+	return err
+}
+
 // Create 保存帖子元数据，返回新记录编号。
 func (r *Repository) Create(ctx context.Context, post Post) (int64, error) {
 	if post.UploadMode == "" {

@@ -91,12 +91,16 @@ test('空态不显示数量与清空，续传提示已移到任务页', () => {
   assert.ok(source.slice(clear - 260, clear).includes('rounded-xl'), '清空按钮收敛为 12px 圆角的次级动作')
 })
 
-test('导入完成后交接给草稿页，提交不再留在导入页', () => {
-  assert.ok(source.includes('startDraft(tiles.value.map'), '把小图与元信息交给草稿页')
+test('导入完成后建立私有草稿并进入详情编辑', () => {
+  assert.ok(source.includes('const draftImages = tiles.value.map'), '把小图与文件引用交给草稿')
+  assert.ok(source.includes('startDraft(draftImages)'), '写入草稿 store')
   // 交接原始文件：草稿页按最终画质决定上传哪份，切回原图不会被已压缩件顶替。
   assert.ok(source.includes('const source = tile.sourceBlob ?? tile.blob'), '交接原始文件而不是已压缩件')
   assert.ok(source.includes('size: tile.sourceSize ?? tile.size'), '交接原始体积')
-  assert.ok(source.includes("void router.push('/draft')"), '交接后跳到草稿页')
+  // 先建立私有草稿（允许空标题），同一标签页进入 /posts/:id 编辑与提交。
+  assert.ok(source.includes('draft: true'), '以私有草稿建帖')
+  assert.ok(source.includes('draftState.postId = created.id'), '草稿绑定新建的私有帖')
+  assert.ok(source.includes('void router.push(`/posts/${String(created.id)}`)'), '进入 /posts/:id 唯一详情页')
   // 主按钮改为工作台内一键提交；草稿页降级为次级入口。
   assert.ok(source.includes('@click="submitFromWorkbench"'), '导入页主按钮一键提交')
   assert.ok(source.includes("publishAuto.value ? '上传并发布' : '仅存图'"), '主按钮文案随发布方式切换')

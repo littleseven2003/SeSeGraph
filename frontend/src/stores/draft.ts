@@ -29,10 +29,12 @@ export interface DraftMeta {
 }
 
 /** draftState 是跨页共享的草稿：导入页写入，草稿页读取与编辑，提交成功后清空。 */
-export const draftState = reactive<{ images: DraftImage[]; meta: DraftMeta; restorable: boolean }>({
+export const draftState = reactive<{ images: DraftImage[]; meta: DraftMeta; restorable: boolean; postId: number }>({
   images: [],
   meta: emptyMeta(),
   restorable: false,
+  // postId>0 表示这份草稿已建立私有草稿帖，提交时复用它而不是再建一帖。
+  postId: 0,
 })
 
 function emptyMeta(): DraftMeta {
@@ -52,6 +54,8 @@ function emptyMeta(): DraftMeta {
 export function startDraft(images: DraftImage[]): void {
   draftState.images = images
   draftState.restorable = images.length > 0
+  // 新一轮导入默认是未建帖的草稿；绑定已有私有草稿时由调用方另行设置 postId。
+  draftState.postId = 0
   if (draftState.meta.coverKey !== '' && !images.some((image) => image.key === draftState.meta.coverKey)) {
     draftState.meta.coverKey = ''
   }
@@ -69,6 +73,7 @@ export function clearDraft(): void {
   draftState.images = []
   draftState.meta = emptyMeta()
   draftState.restorable = false
+  draftState.postId = 0
 }
 
 /** hasDraft 判断是否还有可编辑的草稿。 */

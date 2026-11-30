@@ -15,6 +15,8 @@ export interface CreatePostPayload {
   /** 发布意图：auto 表示同步完成后自动入发布队列，缺省或空表示仅存图 */
   publish_intent?: 'auto' | ''
   tags: string[]
+  /** draft=true 表示先建立私有草稿（允许标题为空），稍后补标题与上传。 */
+  draft?: boolean
 }
 
 export interface CreatedPost {
@@ -290,8 +292,14 @@ export async function fetchMediaBlob(postId: number, sortOrder: number, signal?:
 }
 
 // commitPost 校验图片齐备并进入上传队列。
-export async function commitPost(postId: number): Promise<CommitResult> {
-  const response = await adminRequest(`/api/posts/${postId}/commit`, { method: 'POST' })
+export async function commitPost(postId: number, publishIntent?: 'auto' | ''): Promise<CommitResult> {
+  // 草稿详情页可在此写入最终发布方式；不传则沿用建帖时保存的意图。
+  const init: RequestInit = { method: 'POST' }
+  if (publishIntent !== undefined) {
+    init.headers = { 'Content-Type': 'application/json' }
+    init.body = JSON.stringify({ publish_intent: publishIntent })
+  }
+  const response = await adminRequest(`/api/posts/${postId}/commit`, init)
   return (await response.json()) as CommitResult
 }
 

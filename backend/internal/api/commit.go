@@ -28,6 +28,23 @@ func commitPostHandler(deps Deps) gin.HandlerFunc {
 			return
 		}
 
+		// 可选：草稿详情页在提交时选定发布方式，这里写入后再入队。
+		var intentReq struct {
+			PublishIntent *string `json:"publish_intent"`
+		}
+		_ = c.ShouldBindJSON(&intentReq)
+		if intentReq.PublishIntent != nil {
+			intent := *intentReq.PublishIntent
+			if intent != "" && intent != posts.PublishIntentAuto {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "发布意图只能是自动发布或仅存图"})
+				return
+			}
+			if err := deps.Posts.SetPublishIntent(c.Request.Context(), postID, intent); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "设置发布意图失败"})
+				return
+			}
+		}
+
 		missing, enqueueErr := deps.Posts.Enqueue(c.Request.Context(), postID)
 		switch {
 		case enqueueErr == nil:

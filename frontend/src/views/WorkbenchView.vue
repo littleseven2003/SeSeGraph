@@ -1352,7 +1352,7 @@ async function goDraft(): Promise<void> {
   } finally {
     handingOff.value = false
   }
-  startDraft(tiles.value.map((tile) => {
+  const draftImages = tiles.value.map((tile) => {
     // 交接原始文件：工作台可能已按当前画质压过一份，草稿页须按最终画质重新决定传哪份，
     // 否则「省流量压成 WebP 后进草稿切回原图」会把压缩件当成原图上传。
     const source = tile.sourceBlob ?? tile.blob
@@ -1361,22 +1361,45 @@ async function goDraft(): Promise<void> {
       key: tile.id,
       file: new File([source], tile.name, { type: sourceMime }),
       thumbBlob: tile.thumbBlob,
-      kind: tile.kind === 'video' ? 'video' : 'image',
+      kind: (tile.kind === 'video' ? 'video' : 'image') as 'video' | 'image',
       name: tile.name,
       size: tile.sourceSize ?? tile.size,
     }
-  }))
-  draftState.meta = {
-    title: draft.value.title,
-    description: draft.value.description,
-    authorName: draft.value.author,
-    uploadMode: mode.value === 'document' ? 'document' : 'photo',
-    autoCompress: autoCompress.value,
-    publishIntent: '',
-    tags: draft.value.tags.join(','),
-    coverKey: '',
+  })
+  // 建立私有草稿帖（允许空标题、默认仅存图），随后同一标签页进入 /posts/:id 编辑与提交。
+  const chosenTile = coverTile.value
+  const chosenOrder = chosenTile?.sortOrder ?? 0
+  const coverReady = chosenOrder > 0 && coverDataUrl.value !== '' && coverOwnerId.value === chosenTile?.id
+  try {
+    const created = await createPost({
+      title: draft.value.title.trim(),
+      description: draft.value.description,
+      author_name: draft.value.author.trim(),
+      upload_mode: mode.value === 'document' ? 'document' : 'photo',
+      image_count: draftImages.length,
+      cover_thumbnail: coverReady ? coverDataUrl.value : '',
+      cover_sort_order: coverReady ? chosenOrder : 0,
+      publish_intent: '',
+      draft: true,
+      tags: draft.value.tags,
+      compressed_count: compressDone.value ?? undefined,
+    })
+    startDraft(draftImages)
+    draftState.postId = created.id
+    draftState.meta = {
+      title: draft.value.title,
+      description: draft.value.description,
+      authorName: draft.value.author,
+      uploadMode: mode.value === 'document' ? 'document' : 'photo',
+      autoCompress: autoCompress.value,
+      publishIntent: '',
+      tags: draft.value.tags.join(','),
+      coverKey: '',
+    }
+    void router.push(`/posts/${String(created.id)}`)
+  } catch {
+    pushError('建立草稿失败，请稍后重试')
   }
-  void router.push('/draft')
 }
 
 // submitFromWorkbench 在工作台一步提交：按所选发布方式走现有提交锁与补传逻辑。

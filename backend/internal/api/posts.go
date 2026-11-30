@@ -45,6 +45,8 @@ type createPostRequest struct {
 	PublishIntent  string   `json:"publish_intent"`
 	CoverThumbnail string   `json:"cover_thumbnail"`
 	Tags           []string `json:"tags"`
+	// Draft 表示这是先建立、稍后再补标题与上传的私有草稿：允许标题为空。
+	Draft bool `json:"draft"`
 }
 
 // rejectPendingDelete 在帖子进入删除流程后阻止恢复、编辑与重新发布。
@@ -149,7 +151,7 @@ func createPostHandler(deps Deps) gin.HandlerFunc {
 
 		title := strings.TrimSpace(req.Title)
 		switch {
-		case title == "" || utf8.RuneCountInString(title) > maxTitleRunes:
+		case (!req.Draft && title == "") || utf8.RuneCountInString(title) > maxTitleRunes:
 			c.JSON(http.StatusBadRequest, gin.H{"error": "标题不能为空且不超过 200 字"})
 			return
 		case utf8.RuneCountInString(req.Description) > maxDescriptionRunes:
