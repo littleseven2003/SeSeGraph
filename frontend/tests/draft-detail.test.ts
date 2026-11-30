@@ -63,3 +63,9 @@ test('发布修改失败恢复接口存在（继续更新复用 republish，恢�
   assert.ok(api.includes('export async function restorePublishPost(') && api.includes('/restore-publish'), '恢复上一版接口')
   assert.ok(api.includes('/republish'), '继续更新可复用 republish')
 })
+
+test('photo 尺寸限制只作用于 photo 模式，压缩失败不放行超限原图', () => {
+  const dv = read('views/DraftView.vue')
+  assert.ok(dv.includes("mode !== 'photo'"), 'document 模式不做 photo 尺寸校验')
+  assert.ok(dv.includes("dimensionProblem !== '' || compressFallback"), '尺寸超限压缩失败必须拦截')
+})

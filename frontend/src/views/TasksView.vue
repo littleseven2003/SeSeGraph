@@ -312,6 +312,25 @@ async function control(task: TaskRow, action: 'pause' | 'resume' | 'stop'): Prom
   }
 }
 
+// deleteStopped 对「已停止」任务重试删除：停止成功但删除失败时，仍可从这里完成清理。
+async function deleteStopped(task: TaskRow): Promise<void> {
+  if (busyId.value !== 0) return
+  if (!window.confirm('删除该已停止图集，不可恢复。')) return
+  busyId.value = task.id
+  error.value = ''
+  notice.value = ''
+  try {
+    await deletePost(task.id)
+    clearTask(browserStorage(), task.id)
+    notice.value = '已停止并删除图集'
+    await requestLoad(false)
+  } catch (cause) {
+    error.value = cause instanceof ApiError ? cause.message : '删除失败，请稍后重试'
+  } finally {
+    busyId.value = 0
+  }
+}
+
 function updatedText(value: string): string {
   return formatPublishedAt(value) || value
 }
@@ -542,6 +561,15 @@ onBeforeUnmount(() => {
                   @click="control(task, 'stop')"
                 >
                   停止
+                </button>
+                <button
+                  v-if="task.control_state === 'stopped'"
+                  type="button"
+                  class="inline-flex h-11 items-center justify-center rounded-lg border border-danger/35 bg-surface px-4 text-xs font-medium text-danger transition hover:bg-danger-soft disabled:opacity-60 sm:h-9"
+                  :disabled="busyId !== 0"
+                  @click="deleteStopped(task)"
+                >
+                  删除图集
                 </button>
                 <p v-if="task.control_state === 'paused'" class="text-xs text-brand-strong">已暂停，继续只补缺项</p>
                 <p v-else-if="task.control_state === 'stopped'" class="text-xs text-danger">已停止，不再上传或发布</p>

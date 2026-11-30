@@ -164,3 +164,9 @@ test('停止任务改为停止并删除图集（1B），并作废本地续传快
   assert.ok(view.includes('await stopTask(task.id)') && view.includes('await deletePost(task.id)'), '先停止再删除')
   assert.ok(view.includes('clearTask(browserStorage(), task.id)'), '作废本轮续传快照')
 })
+
+test('已停止任务可重试删除', () => {
+  const view = readFileSync(new URL('../src/views/TasksView.vue', import.meta.url), 'utf8')
+  assert.ok(view.includes('deleteStopped'), '已停止可删除')
+  assert.ok(view.includes("task.control_state === 'stopped'"), '仅停止态显示')
+})

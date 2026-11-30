@@ -178,7 +178,8 @@ async function publish(): Promise<void> {
         const animated = await isAnimatedImage(image.file, image.name)
         const animatedKind = animated ? (image.name.toLowerCase().endsWith('.gif') ? 'gif' as const : 'other' as const) : undefined
         // 静态图再按 Telegram photo 尺寸规则校验：超限时开启自动压缩会等比缩放到合规。
-        const dimensionProblem = animated ? '' : photoDimensionProblem(await readImageSize(image.file).catch(() => null))
+        // 只有 photo 模式才受 Telegram sendPhoto 尺寸限制；document 走原图文件不受此限。
+        const dimensionProblem = (animated || mode !== 'photo') ? '' : photoDimensionProblem(await readImageSize(image.file).catch(() => null))
         const verdict = evaluateMedia(
           { kind: 'image', size: image.size, compressed: false, animated, animatedKind, dimensionProblem },
           mode,
@@ -198,8 +199,9 @@ async function publish(): Promise<void> {
               mime = result.blob.type || 'image/webp'
             }
           } catch {
-            if (compressFallback(image.size, limit) === 'block') {
-              error.value = `${image.name} 压缩失败且超过上限，请换图后重试`
+            // 尺寸超限的原图即使压缩失败也不能放行（document 模式不受尺寸限制，dimensionProblem 为空）。
+            if (dimensionProblem !== '' || compressFallback(image.size, limit) === 'block') {
+              error.value = `${image.name} 压缩失败且尺寸/体积不合规，请换图后重试`
               busy.value = false
               return
             }

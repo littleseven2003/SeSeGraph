@@ -253,16 +253,19 @@ func Migrate(ctx context.Context, handle *sql.DB) error {
 	if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_image_file_refs_image ON image_file_refs(image_id)`); err != nil {
 		return errors.New("升级图片文件引用索引失败")
 	}
-	// 已存图片的来源按升级前的全局归属回填：能确认的沿用，确认不了的留空等待接管时补齐。
-	if _, err := tx.ExecContext(ctx, `UPDATE post_images
-		SET source_bot_id = COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'telegram.bot_id'), 0)
-		WHERE status = 'stored' AND source_bot_id = 0`); err != nil {
-		return errors.New("回填图片来源 Bot 失败")
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE post_images
-		SET source_chat_id = COALESCE((SELECT value FROM settings WHERE key = 'telegram.channel_id'), '')
-		WHERE status = 'stored' AND source_chat_id = ''`); err != nil {
-		return errors.New("回填图片来源频道失败")
+	// 已存图片的来源按升级前的全局归属回填：只对「低于 v15 的旧库」执行一次，
+	// 避免已在 v15+ 的库重复回填把未知来源写成当前全局 Bot/频道（多 Bot 场景会张冠李戴）。
+	if current < 15 {
+		if _, err := tx.ExecContext(ctx, `UPDATE post_images
+			SET source_bot_id = COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'telegram.bot_id'), 0)
+			WHERE status = 'stored' AND source_bot_id = 0`); err != nil {
+			return errors.New("回填图片来源 Bot 失败")
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE post_images
+			SET source_chat_id = COALESCE((SELECT value FROM settings WHERE key = 'telegram.channel_id'), '')
+			WHERE status = 'stored' AND source_chat_id = ''`); err != nil {
+			return errors.New("回填图片来源频道失败")
+		}
 	}
 	// 旧库升级：为每条媒体补稳定条目身份 item_key。v15 已有行按 legacy-<id> 回填，
 	// 原 id、短码、Bot 文件引用与 Telegraph 路径保持不动；之后的上传/续传按 key 寻址。
