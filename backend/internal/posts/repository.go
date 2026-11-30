@@ -398,65 +398,136 @@ func (r *Repository) DeleteEditDraft(ctx context.Context, postID int64) error {
 	return nil
 }
 
-// ApplyEditDraft 把待提交版本的元信息与封面应用到「尚未发布」的图集并清空草稿。
-// 已发布图集需走发布修改流程（后续切片）；媒体增删暂不支持，要求条目清单与当前一致。
-func (r *Repository) ApplyEditDraft(ctx context.Context, postID int64) (bool, error) {
-	var publishState string
-	var isPublic int
-	err := r.handle.QueryRowContext(ctx,
-		`SELECT COALESCE(publish_state, 'idle'), COALESCE(is_public, 0) FROM posts WHERE id = ?`, postID).
-		Scan(&publishState, &isPublic)
+// ApplyEditDraft 把待提交版本切换为当前版本：单事务内按 key 增删/重排媒体、
+// 更新元信息/封面/计数并清空草稿，保证版本切换原子。访客在提交前看到旧版本。
+// 媒体增删：保留项沿用原行，新增 key 建 pending 行（后续上传），移除项删除（短码在切换后失效）。
+func (r *Repository) ApplyEditDraft(ctx context.Context, postID int64) (ReorderResult, error) {
+	var result ReorderResult
+	tx, err := r.handle.BeginTx(ctx, nil)
+	if err != nil {
+		return result, errors.New("开启版本切换事务失败")
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var title, description, author, tagsJSON, keysJSON string
+	var cover int
+	err = tx.QueryRowContext(ctx,
+		`SELECT title, description, author_name, tags_json, keys_json, cover_sort_order FROM post_edit_drafts WHERE post_id = ?`, postID).
+		Scan(&title, &description, &author, &tagsJSON, &keysJSON, &cover)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, ErrNotFound
+		return result, ErrNotFound
 	}
 	if err != nil {
-		return false, errors.New("读取帖子状态失败")
+		return result, errors.New("读取待提交版本失败")
 	}
-	if isPublic == 1 || publishState == PublishPublished {
-		return false, ErrEditPublished
+	var keys []string
+	var tags []string
+	_ = json.Unmarshal([]byte(keysJSON), &keys)
+	_ = json.Unmarshal([]byte(tagsJSON), &tags)
+	if len(keys) == 0 {
+		return result, errors.New("待提交版本没有媒体")
 	}
-	draft, found, err := r.GetEditDraft(ctx, postID)
-	if err != nil {
-		return false, err
-	}
-	if !found {
-		return false, ErrNotFound
-	}
-	// 校验条目清单与当前媒体一致（本片仅支持元信息/封面）。
-	rows, err := r.handle.QueryContext(ctx, `SELECT item_key FROM post_images WHERE post_id = ? ORDER BY sort_order`, postID)
-	if err != nil {
-		return false, errors.New("读取条目清单失败")
-	}
-	current := []string{}
-	for rows.Next() {
-		var key string
-		if scanErr := rows.Scan(&key); scanErr != nil {
-			rows.Close()
-			return false, errors.New("读取条目清单失败")
+	seen := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		trimmed := strings.TrimSpace(key)
+		if trimmed == "" || seen[trimmed] {
+			return result, errors.New("条目身份不能为空或重复")
 		}
-		current = append(current, key)
+		seen[trimmed] = true
+	}
+
+	rows, err := tx.QueryContext(ctx,
+		`SELECT item_key, COALESCE(temp_file_path, ''), COALESCE(thumb_path, '') FROM post_images WHERE post_id = ?`, postID)
+	if err != nil {
+		return result, errors.New("读取现有条目失败")
+	}
+	type rowInfo struct{ temp, thumb string }
+	existing := make(map[string]rowInfo)
+	for rows.Next() {
+		var key, temp, thumb string
+		if scanErr := rows.Scan(&key, &temp, &thumb); scanErr != nil {
+			rows.Close()
+			return result, errors.New("读取现有条目失败")
+		}
+		existing[key] = rowInfo{temp: temp, thumb: thumb}
 	}
 	rows.Close()
-	if len(current) != len(draft.Keys) {
-		return false, ErrEditMediaChange
-	}
-	for i := range current {
-		if current[i] != draft.Keys[i] {
-			return false, ErrEditMediaChange
+
+	for key, info := range existing {
+		if seen[key] {
+			continue
+		}
+		if _, delErr := tx.ExecContext(ctx, `DELETE FROM post_images WHERE post_id = ? AND item_key = ?`, postID, key); delErr != nil {
+			return result, errors.New("删除条目失败")
+		}
+		if info.temp != "" {
+			result.RemovedTemp = append(result.RemovedTemp, info.temp)
+		}
+		if info.thumb != "" {
+			result.RemovedThumb = append(result.RemovedThumb, info.thumb)
 		}
 	}
-	tags := draft.Tags
-	if err := r.UpdateMetadataAndTags(ctx, postID, publishState, draft.Title, draft.Description, draft.AuthorName, &tags); err != nil {
-		return false, err
+	if _, err := tx.ExecContext(ctx, `UPDATE post_images SET sort_order = -id WHERE post_id = ?`, postID); err != nil {
+		return result, errors.New("重排条目失败")
 	}
-	if _, err := r.handle.ExecContext(ctx,
-		`UPDATE posts SET cover_sort_order = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, draft.CoverSortOrder, postID); err != nil {
-		return false, errors.New("更新封面失败")
+	for index, key := range keys {
+		trimmed := strings.TrimSpace(key)
+		if _, ok := existing[trimmed]; ok {
+			if _, err := tx.ExecContext(ctx, `UPDATE post_images SET sort_order = ? WHERE post_id = ? AND item_key = ?`, index+1, postID, trimmed); err != nil {
+				return result, errors.New("重排条目失败")
+			}
+			continue
+		}
+		code, codeErr := newShortCode()
+		if codeErr != nil {
+			return result, codeErr
+		}
+		version, versionErr := newMediaVersion()
+		if versionErr != nil {
+			return result, versionErr
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO post_images (post_id, sort_order, item_key, short_code, mime_type, file_size, temp_file_path, status, media_version)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			postID, index+1, trimmed, code, "image/jpeg", 0, "", "pending", version,
+		); err != nil {
+			return result, errors.New("新增条目失败")
+		}
 	}
-	if err := r.DeleteEditDraft(ctx, postID); err != nil {
-		return false, err
+	coverOrder := 0
+	if cover >= 1 && cover <= len(keys) {
+		coverOrder = cover
 	}
-	return true, nil
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE posts SET title = ?, description = ?, author_name = ?, image_count = ?, cover_sort_order = ?, upload_round = upload_round + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+		title, description, author, len(keys), coverOrder, postID); err != nil {
+		return result, errors.New("更新帖子失败")
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM post_tags WHERE post_id = ?`, postID); err != nil {
+		return result, errors.New("更新标签失败")
+	}
+	for _, tag := range tags {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO tags (name) VALUES (?) ON CONFLICT(name) DO NOTHING`, tag); err != nil {
+			return result, errors.New("更新标签失败")
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO post_tags (post_id, tag_id) SELECT ?, id FROM tags WHERE name = ?`, postID, tag); err != nil {
+			return result, errors.New("更新标签失败")
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM post_tags)`); err != nil {
+		return result, errors.New("清理标签失败")
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM post_edit_drafts WHERE post_id = ?`, postID); err != nil {
+		return result, errors.New("清除待提交版本失败")
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(upload_round, 0) FROM posts WHERE id = ?`, postID).Scan(&result.UploadRound); err != nil {
+		return result, errors.New("读取轮次失败")
+	}
+	if err := tx.Commit(); err != nil {
+		return result, errors.New("提交版本切换事务失败")
+	}
+	result.ImageCount = len(keys)
+	return result, nil
 }
 
 // SetPublishIntent 在帖子仍处于上传中时写入发布意图，供提交入队时决定是否自动发布。

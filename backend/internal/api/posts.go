@@ -447,14 +447,8 @@ func applyEditDraftHandler(deps Deps) gin.HandlerFunc {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "帖子编号不合法"})
 			return
 		}
-		applied, err := deps.Posts.ApplyEditDraft(c.Request.Context(), postID)
+		result, err := deps.Posts.ApplyEditDraft(c.Request.Context(), postID)
 		switch {
-		case errors.Is(err, posts.ErrEditPublished):
-			c.JSON(http.StatusConflict, gin.H{"error": "已发布图集请使用发布修改"})
-			return
-		case errors.Is(err, posts.ErrEditMediaChange):
-			c.JSON(http.StatusConflict, gin.H{"error": "仅存图版本暂只支持修改元信息与封面"})
-			return
 		case errors.Is(err, posts.ErrNotFound):
 			c.JSON(http.StatusNotFound, gin.H{"error": "没有待提交版本"})
 			return
@@ -462,6 +456,12 @@ func applyEditDraftHandler(deps Deps) gin.HandlerFunc {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "应用待提交版本失败"})
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"applied": applied})
+		for _, path := range result.RemovedTemp {
+			posts.RemoveTempFile(deps.DataDir, path)
+		}
+		for _, path := range result.RemovedThumb {
+			media.Remove(deps.DataDir, path)
+		}
+		c.JSON(http.StatusOK, gin.H{"applied": true, "image_count": result.ImageCount, "upload_round": result.UploadRound})
 	}
 }
