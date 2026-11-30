@@ -57,6 +57,7 @@ import {
   keepOriginalAfterCompress,
   readAutoCompress,
   readImageSize,
+  photoDimensionProblem,
   saveAutoCompress,
   selectionSummary,
   type CompressResult,
@@ -592,6 +593,29 @@ async function compressForSubmit(
     }
   }
   await localCompress.idle()
+
+  // photo 模式额外按 Telegram sendPhoto 尺寸规则复核：宽高和 ≤10000、长宽比 ≤20:1。
+  // 已压缩产物在 fitScale 内本就合规；这里主要兜住“小于压缩阈值/保留原图”等未过压缩的原件。
+  if (frozenMode === 'photo') {
+    for (const tile of tiles.value) {
+      if ((tile.kind ?? 'image') === 'video' || tile.animated) continue
+      const header = await readImageSize(tile.blob).catch(() => null)
+      if (photoDimensionProblem(header) === '') continue
+      if (!frozenCompress) {
+        return { problem: `${tile.name} 尺寸超出 Telegram 照片上限（宽高和 ≤10000px、长宽比 ≤20:1），请裁剪或换图`, summary: '' }
+      }
+      try {
+        const result = await compressImage(tile.blob, COMPRESS_TARGET_BYTES)
+        tile.blob = result.blob
+        tile.size = result.toSize
+        tile.mime = result.blob.type || 'image/webp'
+        tile.compressedFrom = result.fromSize
+        tile.compressFailed = undefined
+      } catch {
+        return { problem: `${tile.name} 尺寸超出 Telegram 照片上限且压缩失败，请裁剪或换图`, summary: '' }
+      }
+    }
+  }
 
   const blocked: WorkbenchTile[] = []
   const failed: WorkbenchTile[] = []

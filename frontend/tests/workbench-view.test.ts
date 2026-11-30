@@ -121,7 +121,7 @@ test('导入即压缩，提交等同一队列并复用结果', () => {
   const submit = source.slice(source.indexOf('async function compressForSubmit'), source.indexOf('// snapshotFiles'))
   assert.ok(submit.includes('await localCompress.idle()'), '提交前等共享队列清空')
   assert.equal(submit.includes('localCompress.reset()'), false, '提交不再作废后台队列')
-  assert.equal(submit.includes('compressImage('), false, '提交不再自己解码原图')
+  assert.ok(submit.includes('photoDimensionProblem('), '尺寸不合规的原件在提交前按需再压，其余仍复用后台结果')
   assert.ok(submit.includes("compressed: tile.compressedFrom !== undefined"), '已压好的项按结果判定')
   assert.ok(submit.includes('localCompress.request(tile.id)'), '仍待压的项只补排队')
   // 换模式与开关会先回到原图，旧结果不会带到新策略。
@@ -263,4 +263,11 @@ test('文件夹与多图入口复用同一套元信息解析，与 ZIP 一致', 
   // 元信息跳过必须先于格式检查，才不会把 txt 当「格式不支持」。
   assert.ok(body.indexOf('isMetaFileName(file.name, metaNames.value)') < body.indexOf('checkImportFile('), '先跳过元信息再做格式校验')
   assert.ok(body.includes('draft.value = prefillFromMeta'), '预填写回 draft，供草稿页与一键提交沿用')
+})
+
+test('工作台一键提交路径复用 Telegram photo 尺寸校验', () => {
+  const submit = source.slice(source.indexOf('async function compressForSubmit'), source.indexOf('// snapshotFiles'))
+  assert.ok(submit.includes('photoDimensionProblem('), 'photo 模式复核宽高和与长宽比')
+  assert.ok(submit.includes("if (frozenMode === 'photo')"), '只在 photo 模式校验尺寸')
+  assert.ok(submit.includes('compressImage(tile.blob, COMPRESS_TARGET_BYTES)'), '尺寸超限自动压缩到合规')
 })
