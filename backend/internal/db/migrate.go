@@ -8,7 +8,7 @@ import (
 )
 
 // SchemaVersion 是当前代码期望的数据库结构版本，写入 SQLite 的 user_version。
-const SchemaVersion = 19
+const SchemaVersion = 20
 
 // schemaStatements 是首次建库所需的语句，顺序即执行顺序。
 var schemaStatements = []string{
@@ -80,6 +80,22 @@ var schemaStatements = []string{
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		name TEXT NOT NULL UNIQUE
 	)`,
+	`CREATE TABLE IF NOT EXISTS post_version_images (
+		post_id INTEGER NOT NULL,
+		version INTEGER NOT NULL,
+		image_id INTEGER NOT NULL,
+		sort_order INTEGER NOT NULL,
+		PRIMARY KEY (post_id, version, image_id),
+		FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE,
+		FOREIGN KEY (image_id) REFERENCES post_images(id) ON DELETE CASCADE
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_post_version_images_lookup ON post_version_images(post_id, version, sort_order)`,
+	`CREATE TRIGGER IF NOT EXISTS trg_post_images_member_ins AFTER INSERT ON post_images BEGIN
+		INSERT OR IGNORE INTO post_version_images (post_id, version, image_id, sort_order) VALUES (NEW.post_id, 0, NEW.id, NEW.sort_order);
+	END`,
+	`CREATE TRIGGER IF NOT EXISTS trg_post_images_member_upd AFTER UPDATE OF sort_order ON post_images BEGIN
+		UPDATE post_version_images SET sort_order = NEW.sort_order WHERE image_id = NEW.id AND version = 0;
+	END`,
 	`CREATE TABLE IF NOT EXISTS image_file_refs (
 		image_id INTEGER NOT NULL,
 		bot_id INTEGER NOT NULL,
@@ -300,6 +316,12 @@ func Migrate(ctx context.Context, handle *sql.DB) error {
 	}
 	if err := ensureColumn(ctx, tx, "posts", "draft_version", "ALTER TABLE posts ADD COLUMN draft_version INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return errors.New("升级草稿版本字段失败")
+	}
+	// 成员表回填：现有全部图片归入版本 0（= 当前公开版本），旧数据行为不变。
+	if _, err := tx.ExecContext(ctx,
+		`INSERT OR IGNORE INTO post_version_images (post_id, version, image_id, sort_order)
+		 SELECT post_id, 0, id, sort_order FROM post_images`); err != nil {
+		return errors.New("回填媒体版本成员失败")
 	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
 		return errors.New("写入数据库结构版本失败")

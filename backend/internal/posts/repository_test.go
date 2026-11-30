@@ -576,3 +576,37 @@ func TestSavePublishPathsAndMarkPublished(t *testing.T) {
 		t.Errorf("状态 = %q，期望 failed", info.State)
 	}
 }
+
+func TestCreateWithImagesWritesVersionMembers(t *testing.T) {
+	repo := newTestRepository(t)
+	ctx := context.Background()
+	id, err := repo.CreateWithImages(ctx, Post{Title: "图集", ImageCount: 2, UploadMode: "photo", Status: StatusUploading}, []string{"k1", "k2"})
+	if err != nil {
+		t.Fatalf("建帖失败: %v", err)
+	}
+	var members int
+	if err := repo.handle.QueryRowContext(ctx, `SELECT COUNT(*) FROM post_version_images WHERE post_id = ? AND version = 0`, id).Scan(&members); err != nil {
+		t.Fatalf("查询成员行失败: %v", err)
+	}
+	if members != 2 {
+		t.Fatalf("成员行 = %d，期望 2", members)
+	}
+	// 模拟已存图 + 公开：公开查询应能按短码取到当前公开版本的图。
+	if _, err := repo.handle.ExecContext(ctx, `UPDATE post_images SET status = ?, remote_file_id = 'file-x' WHERE post_id = ?`, ImageStatusStored, id); err != nil {
+		t.Fatalf("更新图片失败: %v", err)
+	}
+	if _, err := repo.handle.ExecContext(ctx, `UPDATE posts SET is_public = 1 WHERE id = ?`, id); err != nil {
+		t.Fatalf("更新公开失败: %v", err)
+	}
+	var code string
+	if err := repo.handle.QueryRowContext(ctx, `SELECT short_code FROM post_images WHERE post_id = ? AND item_key = 'k1'`, id).Scan(&code); err != nil {
+		t.Fatalf("取短码失败: %v", err)
+	}
+	img, err := repo.PublicImage(ctx, code)
+	if err != nil {
+		t.Fatalf("公开读图失败（成员表/公开查询未打通）: %v", err)
+	}
+	if img.PostID != id {
+		t.Fatalf("公开读图帖子 = %d，期望 %d", img.PostID, id)
+	}
+}

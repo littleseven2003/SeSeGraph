@@ -962,9 +962,10 @@ func (r *Repository) PublicImage(ctx context.Context, shortCode string) (*Public
 	err := r.handle.QueryRowContext(ctx,
 		`SELECT i.id, i.post_id, i.remote_file_id, i.mime_type, p.upload_mode,
 		        i.source_bot_id, i.source_chat_id, i.remote_message_id
-		 FROM post_images i JOIN posts p ON p.id = i.post_id
+		 FROM post_images i
+		 JOIN posts p ON p.id = i.post_id
+		 JOIN post_version_images m ON m.post_id = i.post_id AND m.image_id = i.id AND m.version = p.public_version
 		 WHERE i.short_code = ? AND i.status = ? AND i.remote_file_id <> ''
-		   AND i.version = p.public_version
 		   AND p.is_public = 1 AND p.is_disabled = 0 AND p.pending_delete = 0`,
 		shortCode, ImageStatusStored,
 	).Scan(&image.ImageID, &image.PostID, &image.RemoteFileID, &image.MIMEType, &image.UploadMode,
