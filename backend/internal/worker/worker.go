@@ -207,6 +207,37 @@ func (w *Worker) ProcessOnce(ctx context.Context) (bool, error) {
 
 // Process 逐张上传帖子中的图片，全部完成后把帖子置为已完成。
 // 一帖全程固定使用同一份提供方，避免上传途中配置热切换导致同一帖分散到不同图床。
+// StorePending 只把该帖 uploaded 的暂存行存进 Telegram（写 remote_file_id），不发布、不改发布状态。
+// 供已发布图集在发布修改前补传新增媒体后调用，使新增项到达 stored，apply 才能切换公开版本。
+func (w *Worker) StorePending(ctx context.Context, postID int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	provider := w.providerOf()
+	if fixed, ok := w.fixedProvider(provider); ok {
+		provider = fixed
+	}
+	post, err := w.repo.Get(ctx, postID)
+	if err != nil {
+		return errors.New("读取帖子失败")
+	}
+	images, err := w.repo.PendingImages(ctx, postID)
+	if err != nil {
+		return err
+	}
+	for _, image := range images {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		used, err := w.uploadImage(ctx, provider, post, image)
+		if err != nil {
+			return err
+		}
+		provider = used
+	}
+	return nil
+}
+
 func (w *Worker) Process(ctx context.Context, postID int64) error {
 	if err := ctx.Err(); err != nil {
 		return err

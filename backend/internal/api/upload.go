@@ -196,13 +196,23 @@ func uploadImageHandler(deps Deps, limiter *uploadLimiter) gin.HandlerFunc {
 			return
 		}
 
+		stored := posts.ImageStatusUploaded
+		// 完成态图集的暂存补传：立即把 uploaded 行存进 Telegram（写 remote_file_id），
+		// 使新增媒体到达 stored，apply 才能切换公开版本。Worker 只领 queued 任务，故此处显式触发。
+		if post.Status == posts.StatusCompleted && deps.StoreStaged != nil {
+			if storeErr := deps.StoreStaged(c.Request.Context(), postID); storeErr != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "存图失败，请稍后重试"})
+				return
+			}
+			stored = posts.ImageStatusStored
+		}
 		c.JSON(http.StatusOK, gin.H{
 			"media_version": previous.MediaVersion,
 			"post_id":    postID,
 			"sort_order": sortOrder,
 			"file_size":  saved.FileSize,
 			"mime_type":  mimeType,
-			"status":     posts.ImageStatusUploaded,
+			"status":     stored,
 		})
 	}
 }

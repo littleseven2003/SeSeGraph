@@ -83,6 +83,8 @@ type Deps struct {
 	ReloadBots func(context.Context) error
 	// ResolveImage 按逐图来源挑选可读的图床与文件引用，未装配时读全局图床。
 	ResolveImage ImageResolver
+	// StoreStaged 把完成态图集暂存上传的 pending 行存进 Telegram（不发布），未装配时跳过。
+	StoreStaged func(context.Context, int64) error
 }
 
 // maxAuthBodyBytes 是登录与初始化请求体的上限，超出的请求不会被解码。

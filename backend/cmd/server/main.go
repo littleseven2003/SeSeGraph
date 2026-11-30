@@ -263,6 +263,8 @@ func run(args []string, lookupEnv func(string) (string, bool)) error {
 	var reloadBotsFn func(context.Context) error
 	// resolveImageFn 由逐图来源与池内健康状态挑图床，未装配时网关读全局图床。
 	var resolveImageFn api.ImageResolver
+	// storeStagedFn 在队列装配后填充：完成态暂存上传后把 pending 行存进 Telegram（不发布）。
+	var storeStagedFn func(context.Context, int64) error
 	router := api.NewRouter(api.Deps{
 		Version:           version,
 		Commit:            commit,
@@ -306,6 +308,12 @@ func run(args []string, lookupEnv func(string) (string, bool)) error {
 				return api.ImageSource{}, false
 			}
 			return resolveImageFn(callCtx, image)
+		},
+		StoreStaged: func(callCtx context.Context, postID int64) error {
+			if storeStagedFn == nil {
+				return nil
+			}
+			return storeStagedFn(callCtx, postID)
 		},
 	})
 
@@ -358,6 +366,7 @@ func run(args []string, lookupEnv func(string) (string, bool)) error {
 		markFrozen: botPool.MarkFrozen,
 	})
 	uploadQ := startUploadQueue(ctx, repository, cfg.DataDir, runtime, gate, lookupEnv, publishReady(telegraphManager, cfg.PublicURL), nextProvider)
+	storeStagedFn = uploadQ.StorePending
 	defer uploadQ.Stop()
 
 	reloadBots := func(callCtx context.Context) error {
@@ -1152,6 +1161,8 @@ type uploadQueue struct {
 	Stop func()
 	// SetProvider 在配置保存后热替换发送所用提供方。
 	SetProvider func(storage.Provider)
+	// StorePending 把完成态图集的暂存 uploaded 行存进 Telegram（不发布）；初始化失败时为空。
+	StorePending func(context.Context, int64) error
 }
 
 func startUploadQueue(ctx context.Context, repository *posts.Repository, dataDir string, provider storage.Provider, gate *storage.UploadGate, lookupEnv func(string) (string, bool), ready func(ctx context.Context) error, nextProvider func(ctx context.Context, origin storage.SendOrigin, cause error) (storage.Provider, bool)) *uploadQueue {
@@ -1168,7 +1179,7 @@ func startUploadQueue(ctx context.Context, repository *posts.Repository, dataDir
 	})
 	if err != nil {
 		log.Print("上传队列初始化失败")
-		return &uploadQueue{Stop: func() {}, SetProvider: func(storage.Provider) {}}
+		return &uploadQueue{Stop: func() {}, SetProvider: func(storage.Provider) {}, StorePending: func(context.Context, int64) error { return nil }}
 	}
 
 	if _, err := queue.Recover(ctx); err != nil {
@@ -1178,7 +1189,7 @@ func startUploadQueue(ctx context.Context, repository *posts.Repository, dataDir
 	queueCtx, cancel := context.WithCancel(ctx)
 	go queue.Run(queueCtx)
 	log.Print("上传队列已启动")
-	return &uploadQueue{Stop: cancel, SetProvider: queue.SetProvider}
+	return &uploadQueue{Stop: cancel, SetProvider: queue.SetProvider, StorePending: queue.StorePending}
 }
 
 // readViewsInterval 读取浏览量同步间隔，未配置或取值不合法时使用默认值。
