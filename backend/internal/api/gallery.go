@@ -46,6 +46,7 @@ type galleryItemResponse struct {
 // galleryImageResponse 是详情中的单图结构，不暴露远端标识。
 type galleryImageResponse struct {
 	SortOrder int    `json:"sort_order"`
+	ItemKey   string `json:"item_key"`
 	ShortCode string `json:"short_code"`
 	MIME      string `json:"mime_type"`
 	FileSize  int64  `json:"file_size"`
@@ -238,6 +239,7 @@ func postDetailHandler(deps Deps) gin.HandlerFunc {
 		for _, image := range detail.Images {
 			images = append(images, galleryImageResponse{
 				SortOrder:    image.SortOrder,
+				ItemKey:      image.ItemKey,
 				ShortCode:    image.ShortCode,
 				MIME:         image.MimeType,
 				FileSize:     image.FileSize,

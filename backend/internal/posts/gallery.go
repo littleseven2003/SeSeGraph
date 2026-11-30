@@ -95,6 +95,7 @@ type GalleryPage struct {
 // GalleryImage 是详情中的单张图片，只包含展示需要的字段。
 type GalleryImage struct {
 	SortOrder int
+	ItemKey   string
 	ShortCode string
 	MimeType  string
 	FileSize  int64
@@ -315,7 +316,7 @@ func (r *Repository) GalleryDetail(ctx context.Context, id int64) (*GalleryDetai
 // galleryImages 读取详情的图片清单，按序号升序。
 func (r *Repository) galleryImages(ctx context.Context, postID int64) ([]GalleryImage, error) {
 	rows, err := r.handle.QueryContext(ctx,
-		`SELECT i.sort_order, i.short_code, i.mime_type, i.file_size, i.status,
+		`SELECT i.sort_order, COALESCE(i.item_key, ''), i.short_code, i.mime_type, i.file_size, i.status,
 		        COALESCE(i.media_version, ''), COALESCE(i.thumb_path, '')
 		 FROM post_images i
 		 JOIN posts p ON p.id = i.post_id
@@ -329,7 +330,7 @@ func (r *Repository) galleryImages(ctx context.Context, postID int64) ([]Gallery
 	images := make([]GalleryImage, 0, 8)
 	for rows.Next() {
 		var image GalleryImage
-		if err := rows.Scan(&image.SortOrder, &image.ShortCode, &image.MimeType,
+		if err := rows.Scan(&image.SortOrder, &image.ItemKey, &image.ShortCode, &image.MimeType,
 			&image.FileSize, &image.Status, &image.MediaVersion, &image.ThumbPath); err != nil {
 			return nil, errors.New("读取图片清单失败")
 		}

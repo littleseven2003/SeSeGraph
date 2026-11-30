@@ -42,6 +42,7 @@ export interface GalleryPage {
 
 export interface GalleryImage {
   sort_order: number
+  item_key?: string
   short_code: string
   mime_type: string
   file_size: number

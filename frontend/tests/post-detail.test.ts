@@ -121,3 +121,13 @@ test('已发布详情页接线「继续更新 / 恢复上一版」', () => {
   assert.ok(view.includes('restorePrevPublish') && view.includes('restorePublishPost(postId.value)'), '恢复上一版走快照接口')
   assert.ok(view.includes('继续更新') && view.includes('恢复上一版'), '按钮可见')
 })
+
+test('已发布编辑态：逐图排序/删除 + 发布修改(apply→republish)/恢复 + busy 门禁', () => {
+  const view = source('views/PostDetailView.vue')
+  assert.ok(view.includes('startEditBundle') && view.includes('moveEdit') && view.includes('removeEdit'), '逐图排序/删除')
+  assert.ok(view.includes('applyEditDraft(postId.value)') && view.includes('republishPost(postId.value)'), '发布修改走 apply→republish')
+  assert.ok(view.includes('saveEditDraft(postId.value'), '先存待提交版本')
+  assert.ok(view.includes('restorePrevPublish'), '恢复上一版')
+  const api = source('api/posts.ts')
+  assert.ok(api.includes('export async function applyEditDraft(') && api.includes('/edit-draft/apply'), '应用接口')
+})

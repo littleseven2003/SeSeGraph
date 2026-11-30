@@ -13,7 +13,7 @@ import {
   updatePost,
   type PostDetail,
 } from '../api/gallery.ts'
-import { changeCover, fetchMediaBlob, fetchProgress, pauseTask, republishPost, resumeTask, restorePublishPost, thumbPath, uploadThumb, type ServerProgress } from '../api/posts.ts'
+import { applyEditDraft, changeCover, fetchMediaBlob, fetchProgress, pauseTask, republishPost, resumeTask, restorePublishPost, saveEditDraft, thumbPath, uploadThumb, type ServerProgress } from '../api/posts.ts'
 import { MEDIA_FETCH_TIMEOUT_MS, MediaReadTimeoutError, THUMB_DECODE_TIMEOUT_MS, THUMB_MAX_PIXELS, THUMB_SAVE_TIMEOUT_MS, ThumbQueue, renderThumb, withTimeout } from '../utils/thumbs.ts'
 import { ThumbSaveTracker } from '../utils/thumb-retry.ts'
 import { ApiError } from '../api/client.ts'
@@ -578,6 +578,58 @@ async function restorePrevPublish(): Promise<void> {
   })
 }
 
+// 已发布编辑态：对待提交版本做逐图增删排序；应用/恢复/发布共用 busy 状态门禁。
+const editingBundle = ref(false)
+const editList = ref<{ itemKey: string; shortCode: string }[]>([])
+
+function startEditBundle(): void {
+  editList.value = (detail.value?.images ?? []).map((image) => ({ itemKey: image.item_key ?? '', shortCode: image.short_code }))
+  editingBundle.value = true
+}
+
+function cancelEditBundle(): void {
+  editingBundle.value = false
+  editList.value = []
+}
+
+function moveEdit(index: number, delta: number): void {
+  const to = index + delta
+  if (to < 0 || to >= editList.value.length) return
+  const arr = [...editList.value]
+  const tmp = arr[index]
+  arr[index] = arr[to]
+  arr[to] = tmp
+  editList.value = arr
+}
+
+function removeEdit(index: number): void {
+  editList.value = editList.value.filter((_, i) => i !== index)
+}
+
+async function publishBundle(): Promise<void> {
+  if (editList.value.length === 0) {
+    notice.value = '至少保留一张图片'
+    return
+  }
+  const current = detail.value
+  if (current === null) return
+  await run('publish', async () => {
+    await saveEditDraft(postId.value, {
+      title: current.title,
+      description: current.description ?? '',
+      author_name: current.author_name ?? '',
+      tags: current.tags ?? [],
+      keys: editList.value.map((item) => item.itemKey),
+      cover_sort_order: current.cover_sort_order ?? 0,
+    })
+    await applyEditDraft(postId.value)
+    await republishPost(postId.value)
+    notice.value = '已发布修改'
+    editingBundle.value = false
+    await load()
+  })
+}
+
 // pauseAndEdit 让上传/同步中的任务先安全收尾再允许修改（暂停后只补缺项）。
 async function pauseAndEdit(): Promise<void> {
   await run('pause', async () => {
@@ -705,8 +757,25 @@ onBeforeUnmount(() => {
         <section class="min-w-0">
           <div v-if="detail !== null && detail.publish_state === 'published'" class="mb-3 flex flex-wrap items-center gap-2 rounded-xl bg-canvas px-3 py-2">
             <span class="text-xs text-muted">已发布：修改通过「继续更新」同步到 Telegraph（保留原首页链接），失败可「恢复上一版」</span>
+            <button type="button" class="inline-flex h-9 items-center rounded-lg border border-line px-3 text-xs font-medium text-muted transition hover:bg-canvas hover:text-ink disabled:opacity-60" :disabled="busy !== ''" @click="startEditBundle">编辑图集</button>
             <button type="button" class="inline-flex h-9 items-center rounded-lg bg-brand px-3 text-xs font-medium text-brand-ink transition hover:bg-brand-strong disabled:opacity-60" :disabled="busy !== ''" @click="continuePublish">继续更新</button>
             <button type="button" class="inline-flex h-9 items-center rounded-lg border border-line px-3 text-xs font-medium text-muted transition hover:bg-canvas hover:text-ink disabled:opacity-60" :disabled="busy !== ''" @click="restorePrevPublish">恢复上一版</button>
+          </div>
+          <div v-if="editingBundle && detail !== null" class="mb-3 rounded-xl bg-canvas p-3">
+            <p class="text-xs text-muted">编辑待提交版本：逐图删除/排序，发布修改后才切为公开版本（不影响访客当前所见）</p>
+            <ul class="mt-2 space-y-1">
+              <li v-for="(item, index) in editList" :key="item.itemKey" class="flex items-center gap-2 text-sm">
+                <span class="tnum w-6 shrink-0 text-muted">{{ index + 1 }}</span>
+                <code class="min-w-0 flex-1 truncate text-xs text-muted">{{ item.shortCode }}</code>
+                <button type="button" class="h-8 rounded-md border border-line px-2 text-xs disabled:opacity-40" :disabled="busy !== '' || index === 0" @click="moveEdit(index, -1)">上移</button>
+                <button type="button" class="h-8 rounded-md border border-line px-2 text-xs disabled:opacity-40" :disabled="busy !== '' || index === editList.length - 1" @click="moveEdit(index, 1)">下移</button>
+                <button type="button" class="h-8 rounded-md border border-danger/40 px-2 text-xs text-danger disabled:opacity-40" :disabled="busy !== ''" @click="removeEdit(index)">删除</button>
+              </li>
+            </ul>
+            <div class="mt-2 flex flex-wrap gap-2">
+              <button type="button" class="inline-flex h-9 items-center rounded-lg bg-brand px-3 text-xs font-medium text-brand-ink transition hover:bg-brand-strong disabled:opacity-60" :disabled="busy !== ''" @click="publishBundle">发布修改</button>
+              <button type="button" class="inline-flex h-9 items-center rounded-lg border border-line px-3 text-xs font-medium text-muted transition hover:bg-canvas hover:text-ink disabled:opacity-60" :disabled="busy !== ''" @click="cancelEditBundle">取消</button>
+            </div>
           </div>
           <div v-if="showProgress" id="progress" class="mb-4 rounded-2xl bg-surface p-4 shadow-[0_1px_0_0_rgba(27,26,23,0.05)]">
             <div class="flex flex-wrap items-center justify-between gap-2">

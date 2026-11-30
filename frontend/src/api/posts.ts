@@ -193,6 +193,40 @@ export async function updateDraftMeta(postId: number, payload: {
   })
 }
 
+
+export interface EditDraftPayload {
+  title: string
+  description: string
+  author_name: string
+  tags: string[]
+  keys: string[]
+  cover_sort_order: number
+}
+
+// getEditDraft 读取已发布图集的待提交版本；无草稿返回 null。
+export async function getEditDraft(postId: number): Promise<EditDraftPayload | null> {
+  try {
+    const response = await adminRequest(`/api/posts/${postId}/edit-draft`)
+    return (await response.json()) as EditDraftPayload
+  } catch {
+    return null
+  }
+}
+
+// saveEditDraft 保存待提交版本（不影响公开版本）。
+export async function saveEditDraft(postId: number, payload: EditDraftPayload): Promise<void> {
+  await adminRequest(`/api/posts/${postId}/edit-draft`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+// applyEditDraft 把待提交版本应用为当前公开版本（版本成员原子切换）。
+export async function applyEditDraft(postId: number): Promise<void> {
+  await adminRequest(`/api/posts/${postId}/edit-draft/apply`, { method: 'POST' })
+}
+
 // changeCover 更换封面：序号必填，缩略图可选（已发布帖先改远端再回写本地）。
 export async function changeCover(postId: number, sortOrder: number, thumbnail?: string): Promise<void> {
   const body: { sort_order: number; cover_thumbnail?: string } = { sort_order: sortOrder }
