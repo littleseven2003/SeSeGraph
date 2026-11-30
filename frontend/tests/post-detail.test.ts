@@ -114,3 +114,10 @@ test('上传/同步中提供「暂停并修改」入口与 Telegraph 锁定提�
   assert.ok(view.includes('pauseAndEdit') && view.includes('继续上传'), '上传中可暂停并修改、暂停后可继续')
   assert.ok(view.includes('已产生 Telegraph 页面时内容锁定'), '已发布内容锁定提示')
 })
+
+test('已发布详情页接线「继续更新 / 恢复上一版」', () => {
+  const view = source('views/PostDetailView.vue')
+  assert.ok(view.includes('continuePublish') && view.includes('republishPost(postId.value)'), '继续更新走 republish')
+  assert.ok(view.includes('restorePrevPublish') && view.includes('restorePublishPost(postId.value)'), '恢复上一版走快照接口')
+  assert.ok(view.includes('继续更新') && view.includes('恢复上一版'), '按钮可见')
+})

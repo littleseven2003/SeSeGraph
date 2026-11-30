@@ -1107,6 +1107,19 @@ func (r *Repository) PublishStatus(ctx context.Context, postID int64) (string, [
 	return state, parsed, public == 1, nil
 }
 
+// MaintenanceActive 判断帖子是否处于发布修改维护窗口（公开媒体应短暂 503）。
+func (r *Repository) MaintenanceActive(ctx context.Context, postID int64) (bool, error) {
+	var flag int
+	err := r.handle.QueryRowContext(ctx, `SELECT COALESCE(maintenance, 0) FROM posts WHERE id = ?`, postID).Scan(&flag)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	if err != nil {
+		return false, errors.New("读取维护状态失败")
+	}
+	return flag == 1, nil
+}
+
 // BeginRepublish 进入发布修改维护窗口：短暂锁定公开媒体，并快照上一版路径/地址用于失败恢复。
 // 重复进入时保留第一次快照，避免把已修改的一半当成「上一版」。
 func (r *Repository) BeginRepublish(ctx context.Context, postID int64, prevPaths, prevUrls []string) error {

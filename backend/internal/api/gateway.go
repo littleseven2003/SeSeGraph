@@ -260,6 +260,14 @@ func (g *imageGateway) handle(c *gin.Context) {
 		return
 	}
 
+	// 发布修改维护窗口：短暂锁定公开媒体，返回 503 并提示稍后重试；管理员鉴权路径与 Telegraph 页面不受影响。
+	if active, merr := g.repo.MaintenanceActive(c.Request.Context(), image.PostID); merr == nil && active {
+		c.Header("Cache-Control", "no-store")
+		c.Header("Retry-After", "2")
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "图集维护中，请稍后重试"})
+		return
+	}
+
 	if g.streams == nil {
 		c.Header("Cache-Control", "no-store")
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "图片暂不可用"})

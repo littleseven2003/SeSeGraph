@@ -13,7 +13,7 @@ import {
   updatePost,
   type PostDetail,
 } from '../api/gallery.ts'
-import { changeCover, fetchMediaBlob, fetchProgress, pauseTask, resumeTask, thumbPath, uploadThumb, type ServerProgress } from '../api/posts.ts'
+import { changeCover, fetchMediaBlob, fetchProgress, pauseTask, republishPost, resumeTask, restorePublishPost, thumbPath, uploadThumb, type ServerProgress } from '../api/posts.ts'
 import { MEDIA_FETCH_TIMEOUT_MS, MediaReadTimeoutError, THUMB_DECODE_TIMEOUT_MS, THUMB_MAX_PIXELS, THUMB_SAVE_TIMEOUT_MS, ThumbQueue, renderThumb, withTimeout } from '../utils/thumbs.ts'
 import { ThumbSaveTracker } from '../utils/thumb-retry.ts'
 import { ApiError } from '../api/client.ts'
@@ -560,6 +560,24 @@ async function setCover(sortOrder: number): Promise<void> {
   })
 }
 
+// continuePublish 发布修改：把当前版本重新同步到 Telegraph，保留原首页链接，幂等复用已建路径。
+async function continuePublish(): Promise<void> {
+  await run('publish', async () => {
+    await republishPost(postId.value)
+    notice.value = '已发布修改'
+    await load()
+  })
+}
+
+// restorePrevPublish 发布修改失败后恢复上一版：用服务端快照还原公开路径/地址。
+async function restorePrevPublish(): Promise<void> {
+  await run('restore', async () => {
+    await restorePublishPost(postId.value)
+    notice.value = '已恢复上一版'
+    await load()
+  })
+}
+
 // pauseAndEdit 让上传/同步中的任务先安全收尾再允许修改（暂停后只补缺项）。
 async function pauseAndEdit(): Promise<void> {
   await run('pause', async () => {
@@ -685,6 +703,11 @@ onBeforeUnmount(() => {
 
       <div v-else-if="detail !== null" class="mt-5 grid gap-5 lg:grid-cols-[minmax(0,1fr)_312px]">
         <section class="min-w-0">
+          <div v-if="detail !== null && detail.publish_state === 'published'" class="mb-3 flex flex-wrap items-center gap-2 rounded-xl bg-canvas px-3 py-2">
+            <span class="text-xs text-muted">已发布：修改通过「继续更新」同步到 Telegraph（保留原首页链接），失败可「恢复上一版」</span>
+            <button type="button" class="inline-flex h-9 items-center rounded-lg bg-brand px-3 text-xs font-medium text-brand-ink transition hover:bg-brand-strong disabled:opacity-60" :disabled="busy !== ''" @click="continuePublish">继续更新</button>
+            <button type="button" class="inline-flex h-9 items-center rounded-lg border border-line px-3 text-xs font-medium text-muted transition hover:bg-canvas hover:text-ink disabled:opacity-60" :disabled="busy !== ''" @click="restorePrevPublish">恢复上一版</button>
+          </div>
           <div v-if="showProgress" id="progress" class="mb-4 rounded-2xl bg-surface p-4 shadow-[0_1px_0_0_rgba(27,26,23,0.05)]">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <p class="text-sm font-medium">进度</p>
