@@ -82,6 +82,31 @@ export function planUploads(progress: ServerProgress, localCount: number): PlanR
   return { plan: { pending, skipped, total: localCount } }
 }
 
+
+// planUploadsByKey 按稳定条目身份对齐本地文件与服务端记录：只补新增/替换/缺失项，
+// 已接收（uploaded/stored）的 key 直接复用不重传。服务端还没 item_key 的旧任务回落按序号。
+export function planUploadsByKey(progress: ServerProgress, localKeys: readonly string[]): PlanResult {
+  const serverKeyed = progress.images.some((image) => (image.item_key ?? '') !== '')
+  if (!serverKeyed) {
+    return planUploads(progress, localKeys.length)
+  }
+  const done = new Set<string>()
+  for (const image of progress.images) {
+    const key = image.item_key ?? ''
+    if (key !== '' && DONE_STATUSES.has(image.status)) done.add(key)
+  }
+  const pending: UploadPlan['pending'] = []
+  let skipped = 0
+  localKeys.forEach((key, index) => {
+    if (done.has(key)) {
+      skipped += 1
+      return
+    }
+    pending.push({ index, sortOrder: index + 1 })
+  })
+  return { plan: { pending, skipped, total: localKeys.length } }
+}
+
 // initialStatuses 生成初始状态：已收录的标为 uploaded，其余待上传。
 export function initialStatuses(progress: ServerProgress): Record<number, UploadStatus> {
   const states: Record<number, UploadStatus> = {}

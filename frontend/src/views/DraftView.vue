@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router'
 import AppHeader from '../components/AppHeader.vue'
 import MetaPanel from '../components/workbench/MetaPanel.vue'
 import { ApiError } from '../api/client.ts'
-import { commitPost, createPost, uploadImage, uploadThumb } from '../api/posts.ts'
+import { commitPost, createPost, fetchProgress, uploadImage, uploadThumb } from '../api/posts.ts'
 import { splitTags, type PostMeta } from '../utils/meta.ts'
 import { makeCoverFromMedia } from '../utils/cover.ts'
 import { TOUCH_REVEAL_MS } from '../utils/gallery.ts'
@@ -229,8 +229,23 @@ async function publish(): Promise<void> {
       })
       postID = created.id
     }
+    // 续传按稳定条目身份跳过已接收/已存图的项，只补缺失，避免重复上传。
+    const doneKeys = new Set<string>()
+    try {
+      const serverProgress = await fetchProgress(postID)
+      for (const item of serverProgress.images) {
+        const key = item.item_key ?? ''
+        if (key !== '' && (item.status === 'uploaded' || item.status === 'stored')) doneKeys.add(key)
+      }
+    } catch {
+      // 读不到进度时按全量上传兜底。
+    }
     for (const [index, image] of draftState.images.entries()) {
       const payload = payloads[index]
+      if (image.key !== '' && doneKeys.has(image.key)) {
+        progress.value = { done: index + 1, total: draftState.images.length }
+        continue
+      }
       const uploaded = await uploadImage(postID, index + 1, payload.file, payload.mime, 0, undefined, image.key)
       // 小图在导入时已生成，随原件一起回存；失败只当缓存缺失，不影响存图与发布。
       if (image.thumbBlob !== undefined && uploaded.media_version !== '') {

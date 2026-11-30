@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { acceptedCount, initialStatuses, planUploads, runUploadPool, UPLOAD_CONCURRENCY } from '../src/utils/upload.ts'
+import { acceptedCount, initialStatuses, planUploads, planUploadsByKey, runUploadPool, UPLOAD_CONCURRENCY } from '../src/utils/upload.ts'
 import type { ServerProgress } from '../src/api/posts.ts'
 
 function progress(status: string, images: { sort_order: number; status: string }[], imageCount = 3): ServerProgress {
@@ -166,4 +166,37 @@ test('慢传中主动取消：只停在途两路，不再派发后续项', async
   const failure = await pool
   assert.notEqual(failure, null)
   assert.deepEqual(started.slice().sort((a, b) => a - b), [0, 1])
+})
+
+
+test('按 item_key 续传：已接收项复用，只补缺失 key', () => {
+  const prog: ServerProgress = {
+    id: 1, status: 'uploading', tags: [], image_count: 4, stored_count: 1, failed_count: 0,
+    images: [
+      { sort_order: 1, item_key: 'k-a', status: 'stored' },
+      { sort_order: 2, item_key: 'k-b', status: 'uploaded' },
+      { sort_order: 3, item_key: 'k-c', status: 'pending' },
+      { sort_order: 4, item_key: 'k-d', status: 'pending' },
+    ],
+  }
+  // 本地删掉中间 B 后剩 A、C、D，再追加 E（新 key）
+  const localKeys = ['k-a', 'k-c', 'k-d', 'k-e']
+  const result = planUploadsByKey(prog, localKeys)
+  assert.ok('plan' in result)
+  if (!('plan' in result)) return
+  assert.equal(result.plan.skipped, 1, 'A 已存图，复用不重传')
+  assert.deepEqual(result.plan.pending.map((item) => item.index), [1, 2, 3], '只补 C、D、E')
+})
+
+test('旧任务无 item_key 时回落按序号计划', () => {
+  const prog = progress('uploading', [
+    { sort_order: 1, status: 'uploaded' },
+    { sort_order: 2, status: 'pending' },
+    { sort_order: 3, status: 'pending' },
+  ])
+  const result = planUploadsByKey(prog, ['x', 'y', 'z'])
+  assert.ok('plan' in result)
+  if (!('plan' in result)) return
+  assert.equal(result.plan.skipped, 1)
+  assert.deepEqual(result.plan.pending.map((item) => item.sortOrder), [2, 3])
 })

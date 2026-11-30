@@ -80,7 +80,7 @@ import {
   type StorageLike,
   type TaskSnapshot,
 } from '../utils/task-store.ts'
-import { acceptedCount, initialStatuses, planUploads, type UploadStatus, runUploadPool } from '../utils/upload.ts'
+import { acceptedCount, initialStatuses, planUploadsByKey, type UploadStatus, runUploadPool } from '../utils/upload.ts'
 import { effectiveUploadConcurrency, readUploadConcurrency } from '../utils/upload-pref.ts'
 import { DEFAULT_META_FILENAMES } from '../utils/zip.ts'
 import { cancelArchive, disposeArchiveWorker, imageBlob, unpackArchive } from '../utils/zip-client.ts'
@@ -1581,7 +1581,8 @@ async function runUpload(intent: 'auto' | 'manual', routeRound = initSeq): Promi
       return
     }
 
-    const planned = planUploads(progress, tiles.value.length)
+    // 按稳定条目身份算缺项：已接收项复用，只补新增/替换/缺失；旧任务无 key 时自动回落按序号。
+    const planned = planUploadsByKey(progress, tiles.value.map((item) => item.id))
     if ('error' in planned) {
       phase.value = 'idle'
       pushError(planned.error)
