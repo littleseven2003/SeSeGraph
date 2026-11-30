@@ -73,6 +73,12 @@ func (e *Editor) lockPost(postID int64) *sync.Mutex {
 	return lock
 }
 
+// LockPost 返回指定图集的写锁，供删除/撤回等路径与编辑、应用、恢复共用同一把图集锁，
+// 保证同一图集上的编辑与删除不会交叉写回；不同图集互不影响。
+func (e *Editor) LockPost(postID int64) *sync.Mutex {
+	return e.lockPost(postID)
+}
+
 func (e *Editor) Withdraw(ctx context.Context, paths []string) error {
 	if len(paths) == 0 {
 		return nil

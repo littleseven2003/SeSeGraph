@@ -317,11 +317,14 @@ func Migrate(ctx context.Context, handle *sql.DB) error {
 	if err := ensureColumn(ctx, tx, "posts", "draft_version", "ALTER TABLE posts ADD COLUMN draft_version INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return errors.New("升级草稿版本字段失败")
 	}
-	// 成员表回填：现有全部图片归入版本 0（= 当前公开版本），旧数据行为不变。
-	if _, err := tx.ExecContext(ctx,
-		`INSERT OR IGNORE INTO post_version_images (post_id, version, image_id, sort_order)
-		 SELECT post_id, 0, id, sort_order FROM post_images`); err != nil {
-		return errors.New("回填媒体版本成员失败")
+	// 只在「低于 v20 的旧库」首次升级时把已存图回填为版本 0 成员；v20+ 已迁移库重复启动
+	// 不得改回公开成员关系（否则会把暂存未应用的 pending 图重新加回公开版本）。
+	if current < 20 {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT OR IGNORE INTO post_version_images (post_id, version, image_id, sort_order)
+			 SELECT post_id, 0, id, sort_order FROM post_images WHERE status = ?`, "stored"); err != nil {
+			return errors.New("回填媒体版本成员失败")
+		}
 	}
 	// 恢复上一版所需快照：上一版元信息（标题/说明/作者/封面/标签）与版本号。
 	if err := ensureColumn(ctx, tx, "posts", "publish_snapshot_meta", "ALTER TABLE posts ADD COLUMN publish_snapshot_meta TEXT DEFAULT ''"); err != nil {

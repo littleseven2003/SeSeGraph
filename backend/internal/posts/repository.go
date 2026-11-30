@@ -260,8 +260,9 @@ func (r *Repository) ReorderImages(ctx context.Context, postID int64, keys []str
 	if status == StatusPublishing {
 		return ReorderResult{}, ErrNotUploading
 	}
-	// 已入队：只有 Worker 显式交还（worker_released=1）后才允许重排，避免在途写回与新顺序错乱。
-	if status == StatusQueued && released != 1 {
+	// 已入队但未暂停：Worker 可能即将领取，拒绝；已暂停（无论是否已被领取）允许编辑——
+	// 真正的「在途」由 status=publishing 单独挡住，避免把「从未领取的暂停任务」误拒。
+	if status == StatusQueued && control != ControlPaused {
 		return ReorderResult{}, ErrNotUploading
 	}
 	if !(status == StatusUploading || status == StatusQueued || control == ControlPaused) {

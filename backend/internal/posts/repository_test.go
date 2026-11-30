@@ -848,3 +848,33 @@ func TestApplyEditDraftRejectsPendingNewMedia(t *testing.T) {
 		t.Fatalf("存图后应可切换: %v", err)
 	}
 }
+
+func TestReorderAllowsPausedQueuedAndBlocksProcessing(t *testing.T) {
+	repo := newTestRepository(t)
+	ctx := context.Background()
+	id, err := repo.CreateWithImages(ctx, Post{Title: "x", ImageCount: 2, UploadMode: "photo", Status: StatusUploading}, []string{"k1", "k2"})
+	if err != nil {
+		t.Fatalf("建帖失败: %v", err)
+	}
+	// 从未被 Worker 领取：queued + paused（released 未置位）允许编辑。
+	if _, err := repo.handle.ExecContext(ctx, `UPDATE posts SET status=?, control_state=?, worker_released=0 WHERE id=?`, StatusQueued, ControlPaused, id); err != nil {
+		t.Fatalf("置状态失败: %v", err)
+	}
+	if _, err := repo.ReorderImages(ctx, id, []string{"k2", "k1"}, 1, -1); err != nil {
+		t.Fatalf("从未领取的暂停任务应可重排: %v", err)
+	}
+	// Worker 在途（publishing）禁止。
+	if _, err := repo.handle.ExecContext(ctx, `UPDATE posts SET status=? WHERE id=?`, StatusPublishing, id); err != nil {
+		t.Fatalf("置状态失败: %v", err)
+	}
+	if _, err := repo.ReorderImages(ctx, id, []string{"k1", "k2"}, 1, -1); err == nil {
+		t.Fatalf("publishing 在途应拒绝重排")
+	}
+	// 已交还：queued + paused + released=1 允许。
+	if _, err := repo.handle.ExecContext(ctx, `UPDATE posts SET status=?, worker_released=1 WHERE id=?`, StatusQueued, id); err != nil {
+		t.Fatalf("置状态失败: %v", err)
+	}
+	if _, err := repo.ReorderImages(ctx, id, []string{"k1", "k2"}, 1, -1); err != nil {
+		t.Fatalf("已交还的暂停任务应可重排: %v", err)
+	}
+}

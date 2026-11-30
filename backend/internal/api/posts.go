@@ -78,6 +78,7 @@ func deletePostHandler(deps Deps) gin.HandlerFunc {
 			return
 		}
 
+		// 先标记待删除（立刻让后续编辑返回 409），再取图集锁做撤回，避免在途编辑写回已删页。
 		paths, err := deps.Posts.MarkPendingDelete(c.Request.Context(), postID)
 		switch {
 		case errors.Is(err, posts.ErrNotFound):
@@ -91,6 +92,12 @@ func deletePostHandler(deps Deps) gin.HandlerFunc {
 			return
 		}
 
+		// 与编辑/应用/恢复共用同一把图集锁：等已进入的编辑写完，再撤回覆盖，最终状态一定是已撤回。
+		if deps.Editor != nil {
+			postLock := deps.Editor.LockPost(postID)
+			postLock.Lock()
+			defer postLock.Unlock()
+		}
 		// 先清空远端页面：昵称、图片与互链导航都会被替换成撤回提示。
 		if len(paths) > 0 {
 			if deps.Editor == nil {

@@ -177,3 +177,8 @@ test('工作台停止复用同一可重试删除链路', () => {
   assert.ok(view.includes('stopAndDeletePost(target)'), '工作台复用共享停止删除链路')
   assert.ok(view.includes('已停止并删除图集'), '停止后删除反馈')
 })
+
+test('工作台提交带 upload_round', () => {
+  const view = readFileSync(new URL('../src/views/WorkbenchView.vue', import.meta.url), 'utf8')
+  assert.ok(view.includes('commitPost(id, undefined, round)'), '工作台提交带轮次')
+})

@@ -1664,7 +1664,7 @@ async function runUpload(intent: 'auto' | 'manual', routeRound = initSeq): Promi
       return
     }
 
-    const committed = await commitPost(id)
+    const committed = await commitPost(id, undefined, round)
     if (routeRound !== initSeq || postId.value !== id) return
     phase.value = committed.status === 'queued' ? 'queued' : 'failed'
     if (committed.missing && committed.missing.length > 0) {
