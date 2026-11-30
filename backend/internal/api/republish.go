@@ -37,3 +37,25 @@ func republishPostHandler(deps Deps) gin.HandlerFunc {
 		}
 	}
 }
+
+// restorePublishHandler 用上一版快照恢复公开路径/地址（发布修改失败后的「恢复上一版」）。
+func restorePublishHandler(deps Deps) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		postID, parseErr := strconv.ParseInt(c.Param("id"), 10, 64)
+		if parseErr != nil || postID <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "帖子编号不合法"})
+			return
+		}
+		found, err := deps.Posts.RestorePublishSnapshot(c.Request.Context(), postID)
+		switch {
+		case errors.Is(err, posts.ErrNotFound):
+			c.JSON(http.StatusNotFound, gin.H{"error": "帖子不存在"})
+		case err != nil:
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "恢复上一版失败"})
+		case !found:
+			c.JSON(http.StatusNotFound, gin.H{"error": "没有可恢复的版本"})
+		default:
+			c.JSON(http.StatusOK, gin.H{"ok": true})
+		}
+	}
+}

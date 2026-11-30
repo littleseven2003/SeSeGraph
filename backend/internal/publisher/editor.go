@@ -267,6 +267,15 @@ func (e *Editor) Republish(ctx context.Context, postID int64) error {
 		return errors.New("没有可发布的存图记录")
 	}
 
+	// 进入维护窗口并快照上一版路径/地址，便于失败后恢复；成功后统一清空。
+	if err := e.repo.BeginRepublish(ctx, postID, info.Paths, pageURLs(info.Paths)); err != nil {
+		return err
+	}
+	success := false
+	defer func() {
+		_ = e.repo.FinishRepublish(context.Background(), postID, success)
+	}()
+
 	// 先确定每个新页面路径：能复用的沿用旧路径（含首页），不足的补建。
 	newPaths := make([]string, 0, len(pages))
 	for index := range pages {
@@ -327,5 +336,6 @@ func (e *Editor) Republish(ctx context.Context, postID int64) error {
 	if err := e.repo.SavePublishURLs(ctx, postID, urls); err != nil {
 		return err
 	}
+	success = true
 	return nil
 }

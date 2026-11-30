@@ -8,7 +8,7 @@ import (
 )
 
 // SchemaVersion 是当前代码期望的数据库结构版本，写入 SQLite 的 user_version。
-const SchemaVersion = 17
+const SchemaVersion = 18
 
 // schemaStatements 是首次建库所需的语句，顺序即执行顺序。
 var schemaStatements = []string{
@@ -276,6 +276,16 @@ func Migrate(ctx context.Context, handle *sql.DB) error {
 	if _, err := tx.ExecContext(ctx,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_post_images_post_key ON post_images(post_id, item_key) WHERE item_key <> ''`); err != nil {
 		return errors.New("创建条目身份索引失败")
+	}
+	// 发布修改维护窗口与失败恢复：应用修改期间短暂锁定公开媒体，并快照上一版路径/地址用于恢复。
+	if err := ensureColumn(ctx, tx, "posts", "maintenance", "ALTER TABLE posts ADD COLUMN maintenance INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return errors.New("升级维护窗口字段失败")
+	}
+	if err := ensureColumn(ctx, tx, "posts", "publish_snapshot_paths", "ALTER TABLE posts ADD COLUMN publish_snapshot_paths TEXT DEFAULT ''"); err != nil {
+		return errors.New("升级发布快照字段失败")
+	}
+	if err := ensureColumn(ctx, tx, "posts", "publish_snapshot_urls", "ALTER TABLE posts ADD COLUMN publish_snapshot_urls TEXT DEFAULT ''"); err != nil {
+		return errors.New("升级发布快照地址字段失败")
 	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
 		return errors.New("写入数据库结构版本失败")

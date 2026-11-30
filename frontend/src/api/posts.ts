@@ -170,6 +170,12 @@ export async function republishPost(postId: number): Promise<void> {
   await adminRequest(`/api/posts/${postId}/republish`, { method: 'POST' })
 }
 
+
+// restorePublishPost 发布修改失败后「恢复上一版」：用快照还原公开路径/地址并结束维护窗口。
+export async function restorePublishPost(postId: number): Promise<void> {
+  await adminRequest(`/api/posts/${postId}/restore-publish`, { method: 'POST' })
+}
+
 // changeCover 更换封面：序号必填，缩略图可选（已发布帖先改远端再回写本地）。
 export async function changeCover(postId: number, sortOrder: number, thumbnail?: string): Promise<void> {
   const body: { sort_order: number; cover_thumbnail?: string } = { sort_order: sortOrder }

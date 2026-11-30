@@ -57,3 +57,9 @@ test('发布修改接口存在（保留首页链接逐页更新）', () => {
   const api = read('api/posts.ts')
   assert.ok(api.includes('export async function republishPost(') && api.includes('/republish'), '发布修改接口')
 })
+
+test('发布修改失败恢复接口存在（继续更新复用 republish，恢复上一版走快照）', () => {
+  const api = read('api/posts.ts')
+  assert.ok(api.includes('export async function restorePublishPost(') && api.includes('/restore-publish'), '恢复上一版接口')
+  assert.ok(api.includes('/republish'), '继续更新可复用 republish')
+})

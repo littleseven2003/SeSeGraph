@@ -1107,6 +1107,68 @@ func (r *Repository) PublishStatus(ctx context.Context, postID int64) (string, [
 	return state, parsed, public == 1, nil
 }
 
+// BeginRepublish 进入发布修改维护窗口：短暂锁定公开媒体，并快照上一版路径/地址用于失败恢复。
+// 重复进入时保留第一次快照，避免把已修改的一半当成「上一版」。
+func (r *Repository) BeginRepublish(ctx context.Context, postID int64, prevPaths, prevUrls []string) error {
+	pathsJSON, err := json.Marshal(prevPaths)
+	if err != nil {
+		return errors.New("编码快照路径失败")
+	}
+	urlsJSON, err := json.Marshal(prevUrls)
+	if err != nil {
+		return errors.New("编码快照地址失败")
+	}
+	_, err = r.handle.ExecContext(ctx,
+		`UPDATE posts SET maintenance = 1,
+			publish_snapshot_paths = CASE WHEN COALESCE(publish_snapshot_paths, '') = '' THEN ? ELSE publish_snapshot_paths END,
+			publish_snapshot_urls = CASE WHEN COALESCE(publish_snapshot_urls, '') = '' THEN ? ELSE publish_snapshot_urls END,
+			updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+		string(pathsJSON), string(urlsJSON), postID)
+	if err != nil {
+		return errors.New("进入维护窗口失败")
+	}
+	return nil
+}
+
+// FinishRepublish 结束维护窗口：成功时清空快照与锁，失败时仅解锁（保留快照供恢复）。
+func (r *Repository) FinishRepublish(ctx context.Context, postID int64, success bool) error {
+	if success {
+		_, err := r.handle.ExecContext(ctx,
+			`UPDATE posts SET maintenance = 0, publish_snapshot_paths = '', publish_snapshot_urls = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?`, postID)
+		if err != nil {
+			return errors.New("结束维护窗口失败")
+		}
+		return nil
+	}
+	if _, err := r.handle.ExecContext(ctx, `UPDATE posts SET maintenance = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, postID); err != nil {
+		return errors.New("结束维护窗口失败")
+	}
+	return nil
+}
+
+// RestorePublishSnapshot 用上一版快照恢复公开路径/地址，并结束维护窗口；无快照返回 found=false。
+func (r *Repository) RestorePublishSnapshot(ctx context.Context, postID int64) (bool, error) {
+	var pathsJSON, urlsJSON string
+	err := r.handle.QueryRowContext(ctx,
+		`SELECT COALESCE(publish_snapshot_paths, ''), COALESCE(publish_snapshot_urls, '') FROM posts WHERE id = ?`, postID).
+		Scan(&pathsJSON, &urlsJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	if err != nil {
+		return false, errors.New("读取发布快照失败")
+	}
+	if pathsJSON == "" && urlsJSON == "" {
+		return false, nil
+	}
+	if _, err := r.handle.ExecContext(ctx,
+		`UPDATE posts SET telegraph_paths = ?, telegraph_urls = ?, publish_snapshot_paths = '', publish_snapshot_urls = '', maintenance = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+		pathsJSON, urlsJSON, postID); err != nil {
+		return false, errors.New("恢复发布快照失败")
+	}
+	return true, nil
+}
+
 // SavePublishURLs 覆写公开页面 URL 列表（发布修改后用于重置分享/撤回目标）。
 func (r *Repository) SavePublishURLs(ctx context.Context, postID int64, urls []string) error {
 	encoded, err := json.Marshal(urls)
