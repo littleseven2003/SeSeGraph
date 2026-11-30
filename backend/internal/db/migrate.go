@@ -8,7 +8,7 @@ import (
 )
 
 // SchemaVersion 是当前代码期望的数据库结构版本，写入 SQLite 的 user_version。
-const SchemaVersion = 20
+const SchemaVersion = 21
 
 // schemaStatements 是首次建库所需的语句，顺序即执行顺序。
 var schemaStatements = []string{
@@ -322,6 +322,13 @@ func Migrate(ctx context.Context, handle *sql.DB) error {
 		`INSERT OR IGNORE INTO post_version_images (post_id, version, image_id, sort_order)
 		 SELECT post_id, 0, id, sort_order FROM post_images`); err != nil {
 		return errors.New("回填媒体版本成员失败")
+	}
+	// 恢复上一版所需快照：上一版元信息（标题/说明/作者/封面/标签）与版本号。
+	if err := ensureColumn(ctx, tx, "posts", "publish_snapshot_meta", "ALTER TABLE posts ADD COLUMN publish_snapshot_meta TEXT DEFAULT ''"); err != nil {
+		return errors.New("升级恢复元信息快照字段失败")
+	}
+	if err := ensureColumn(ctx, tx, "posts", "publish_snapshot_version", "ALTER TABLE posts ADD COLUMN publish_snapshot_version INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return errors.New("升级恢复版本快照字段失败")
 	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
 		return errors.New("写入数据库结构版本失败")

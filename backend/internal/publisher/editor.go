@@ -339,3 +339,69 @@ func (e *Editor) Republish(ctx context.Context, postID int64) error {
 	success = true
 	return nil
 }
+
+// RestorePublish 恢复上一版：切回旧 public_version 与元信息（媒体成员天然保留），
+// 并按旧版本内容重新 EditPage 还原 Telegraph 页面；保留原首页链接，复用 Telegram 文件不重传。
+func (e *Editor) RestorePublish(ctx context.Context, postID int64) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	pending, pendingErr := e.repo.PendingDelete(ctx, postID)
+	if pendingErr != nil {
+		return pendingErr
+	}
+	if pending {
+		return posts.ErrPendingDelete
+	}
+	found, err := e.repo.RestorePublishVersion(ctx, postID)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return posts.ErrNotFound
+	}
+	info, err := e.repo.PublishInfo(ctx, postID)
+	if err != nil {
+		return err
+	}
+	if len(info.Paths) == 0 || len(info.Images) == 0 {
+		return nil
+	}
+	if !config.PublicURLIsHTTPS(e.publicURL) {
+		return ErrPublicURLInvalid
+	}
+	pageAPI, err := e.pages(ctx)
+	if err != nil {
+		return err
+	}
+	pages, err := telegraph.Paginate(buildBody(e.publicURL, info.Description, orderForPublish(info.Images, info.CoverSortOrder)))
+	if err != nil {
+		return err
+	}
+	urls := pageURLs(info.Paths)
+	limit := len(pages)
+	if len(info.Paths) < limit {
+		limit = len(info.Paths)
+	}
+	for index := 0; index < limit; index++ {
+		page := pages[index]
+		prevURL, nextURL := "", ""
+		if index > 0 {
+			prevURL = urls[index-1]
+		}
+		if index < len(urls)-1 {
+			nextURL = urls[index+1]
+		}
+		content := append([]telegraph.Node{}, page.Body...)
+		if len(info.Paths) > 1 {
+			content = append(content, telegraph.NavNodes(prevURL, nextURL, page.Index, page.Total)...)
+		}
+		if _, err := pageAPI.EditPage(ctx, info.Paths[index], telegraph.PageRequest{
+			Title:      pageTitle(info.Title, page),
+			AuthorName: info.AuthorName,
+			Content:    content,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}

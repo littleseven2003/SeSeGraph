@@ -532,10 +532,40 @@ func (r *Repository) ApplyEditDraft(ctx context.Context, postID int64) (ReorderR
 	if cover >= 1 && cover <= len(keys) {
 		coverOrder = cover
 	}
+	// 快照上一版元信息与版本：供「恢复上一版」切回旧版本时重编辑 Telegraph 页面。
+	var prevTitle, prevDesc, prevAuthor string
+	var prevCover, prevVersion int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT title, description, author_name, COALESCE(cover_sort_order, 0), COALESCE(public_version, 0) FROM posts WHERE id = ?`, postID).
+		Scan(&prevTitle, &prevDesc, &prevAuthor, &prevCover, &prevVersion); err != nil {
+		return result, errors.New("读取上一版元信息失败")
+	}
+	prevTags := []string{}
+	tagRows, tagErr := tx.QueryContext(ctx,
+		`SELECT t.name FROM post_tags pt JOIN tags t ON t.id = pt.tag_id WHERE pt.post_id = ? ORDER BY t.name`, postID)
+	if tagErr != nil {
+		return result, errors.New("读取上一版标签失败")
+	}
+	for tagRows.Next() {
+		var name string
+		if scanErr := tagRows.Scan(&name); scanErr != nil {
+			tagRows.Close()
+			return result, errors.New("读取上一版标签失败")
+		}
+		prevTags = append(prevTags, name)
+	}
+	tagRows.Close()
+	prevMeta, _ := json.Marshal(map[string]any{
+		"title": prevTitle, "description": prevDesc, "author_name": prevAuthor,
+		"cover_sort_order": prevCover, "tags": prevTags,
+	})
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE posts SET title = ?, description = ?, author_name = ?, image_count = ?, cover_sort_order = ?,
-			public_version = ?, draft_version = ?, upload_round = upload_round + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-		title, description, author, len(keys), coverOrder, newVersion, newVersion, postID); err != nil {
+			public_version = ?, draft_version = ?, upload_round = upload_round + 1,
+			publish_snapshot_meta = ?, publish_snapshot_version = ?,
+			updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+		title, description, author, len(keys), coverOrder, newVersion, newVersion,
+		string(prevMeta), prevVersion, postID); err != nil {
 		return result, errors.New("切换公开版本失败")
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM post_tags WHERE post_id = ?`, postID); err != nil {
@@ -1307,6 +1337,65 @@ func (r *Repository) RestorePublishSnapshot(ctx context.Context, postID int64) (
 		`UPDATE posts SET telegraph_paths = ?, telegraph_urls = ?, publish_snapshot_paths = '', publish_snapshot_urls = '', maintenance = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
 		pathsJSON, urlsJSON, postID); err != nil {
 		return false, errors.New("恢复发布快照失败")
+	}
+	return true, nil
+}
+
+// RestorePublishVersion 用上一版快照切回 public_version 并还原元信息/标签/路径/地址，
+// 结束维护窗口。旧版本成员行天然仍在，媒体无需重建；返回 found=false 表示没有可恢复快照。
+func (r *Repository) RestorePublishVersion(ctx context.Context, postID int64) (bool, error) {
+	tx, err := r.handle.BeginTx(ctx, nil)
+	if err != nil {
+		return false, errors.New("开启恢复事务失败")
+	}
+	defer func() { _ = tx.Rollback() }()
+	var metaJSON, snapPaths, snapUrls string
+	var snapVer int
+	err = tx.QueryRowContext(ctx,
+		`SELECT COALESCE(publish_snapshot_meta, ''), COALESCE(publish_snapshot_version, 0),
+		        COALESCE(publish_snapshot_paths, ''), COALESCE(publish_snapshot_urls, '')
+		 FROM posts WHERE id = ?`, postID).Scan(&metaJSON, &snapVer, &snapPaths, &snapUrls)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	if err != nil {
+		return false, errors.New("读取恢复快照失败")
+	}
+	if snapVer == 0 && metaJSON == "" {
+		return false, nil
+	}
+	var meta struct {
+		Title          string   `json:"title"`
+		Description    string   `json:"description"`
+		AuthorName     string   `json:"author_name"`
+		CoverSortOrder int      `json:"cover_sort_order"`
+		Tags           []string `json:"tags"`
+	}
+	_ = json.Unmarshal([]byte(metaJSON), &meta)
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE posts SET public_version = ?, title = ?, description = ?, author_name = ?, cover_sort_order = ?,
+			telegraph_paths = CASE WHEN ? <> '' THEN ? ELSE telegraph_paths END,
+			telegraph_urls = CASE WHEN ? <> '' THEN ? ELSE telegraph_urls END,
+			publish_snapshot_meta = '', publish_snapshot_version = 0,
+			publish_snapshot_paths = '', publish_snapshot_urls = '', maintenance = 0,
+			updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+		snapVer, meta.Title, meta.Description, meta.AuthorName, meta.CoverSortOrder,
+		snapPaths, snapPaths, snapUrls, snapUrls, postID); err != nil {
+		return false, errors.New("切回上一版失败")
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM post_tags WHERE post_id = ?`, postID); err != nil {
+		return false, errors.New("恢复标签失败")
+	}
+	for _, tag := range meta.Tags {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO tags (name) VALUES (?) ON CONFLICT(name) DO NOTHING`, tag); err != nil {
+			return false, errors.New("恢复标签失败")
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO post_tags (post_id, tag_id) SELECT ?, id FROM tags WHERE name = ?`, postID, tag); err != nil {
+			return false, errors.New("恢复标签失败")
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, errors.New("提交恢复事务失败")
 	}
 	return true, nil
 }

@@ -46,6 +46,20 @@ func restorePublishHandler(deps Deps) gin.HandlerFunc {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "帖子编号不合法"})
 			return
 		}
+		if deps.Editor != nil {
+			err := deps.Editor.RestorePublish(c.Request.Context(), postID)
+			switch {
+			case errors.Is(err, posts.ErrNotFound):
+				c.JSON(http.StatusNotFound, gin.H{"error": "没有可恢复的版本"})
+			case errors.Is(err, publisher.ErrPublicURLInvalid):
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			case err != nil:
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "恢复上一版失败，可重试"})
+			default:
+				c.JSON(http.StatusOK, gin.H{"ok": true})
+			}
+			return
+		}
 		found, err := deps.Posts.RestorePublishSnapshot(c.Request.Context(), postID)
 		switch {
 		case errors.Is(err, posts.ErrNotFound):
