@@ -84,9 +84,10 @@ func (f *fakePages) clearFailure() {
 
 // publishEnv 准备数据库、仓储与已完成的帖子。
 type publishEnv struct {
-	repo  *posts.Repository
-	pub   *Publisher
-	pages *fakePages
+	repo   *posts.Repository
+	pub    *Publisher
+	pages  *fakePages
+	postID int64
 }
 
 func newPublishEnv(t *testing.T, images int, description string) *publishEnv {
@@ -102,15 +103,19 @@ func newPublishEnv(t *testing.T, images int, description string) *publishEnv {
 
 	repo := posts.NewRepository(handle)
 	ctx := context.Background()
-	postID, err := repo.Create(ctx, posts.Post{
+	keys := make([]string, images)
+	for index := range keys {
+		keys[index] = fmt.Sprintf("img-%d", index+1)
+	}
+	postID, err := repo.CreateWithImages(ctx, posts.Post{
 		Title: "发布测试", Description: description, ImageCount: images, UploadMode: "photo",
-	})
+	}, keys)
 	if err != nil {
 		t.Fatalf("创建帖子失败: %v", err)
 	}
 	for order := 1; order <= images; order++ {
 		if _, err := repo.AttachImage(ctx, posts.Image{
-			PostID: postID, SortOrder: order, Status: posts.ImageStatusUploaded,
+			PostID: postID, SortOrder: order, ItemKey: fmt.Sprintf("img-%d", order), Status: posts.ImageStatusUploaded,
 			MimeType: "image/jpeg", FileSize: 100, TempFilePath: "tmp/x.part",
 		}); err != nil {
 			t.Fatalf("保存图片失败: %v", err)
@@ -145,7 +150,7 @@ func newPublishEnv(t *testing.T, images int, description string) *publishEnv {
 	if err != nil {
 		t.Fatalf("创建发布器失败: %v", err)
 	}
-	return &publishEnv{repo: repo, pub: pub, pages: pages}
+	return &publishEnv{repo: repo, pub: pub, pages: pages, postID: postID}
 }
 
 func (e *publishEnv) publishedInfo(t *testing.T, postID int64) *posts.PublishInfo {

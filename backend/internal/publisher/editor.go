@@ -38,7 +38,10 @@ type Editor struct {
 	repo      *posts.Repository
 	pages     func(ctx context.Context) (PageAPI, error)
 	publicURL string
-	mu        sync.Mutex
+	mu sync.Mutex
+	// 按图集维度加锁：同一图集串行、不同图集可并行；无图集编号的操作仍用全局 mu。
+	locksMu   sync.Mutex
+	postLocks map[int64]*sync.Mutex
 }
 
 // NewEditor 创建编辑器。pages 允许运行期完成建号后再取客户端。
@@ -55,6 +58,21 @@ func NewEditor(repo *posts.Repository, pages func(ctx context.Context) (PageAPI,
 
 // Withdraw 把保存过的远端页面清空为撤回提示，移除图片、作者与互链导航。
 // 只做远端替换；本地记录由调用方在全部页面处理成功后删除。
+// lockPost 返回指定图集的互斥锁（懒创建），供应用/恢复/编辑各自串行。
+func (e *Editor) lockPost(postID int64) *sync.Mutex {
+	e.locksMu.Lock()
+	defer e.locksMu.Unlock()
+	if e.postLocks == nil {
+		e.postLocks = make(map[int64]*sync.Mutex)
+	}
+	lock := e.postLocks[postID]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		e.postLocks[postID] = lock
+	}
+	return lock
+}
+
 func (e *Editor) Withdraw(ctx context.Context, paths []string) error {
 	if len(paths) == 0 {
 		return nil
@@ -85,8 +103,9 @@ func (e *Editor) Withdraw(ctx context.Context, paths []string) error {
 // thumbPath 是新封面缩略图的相对路径；远端全部成功后才写本地，
 // 期间若发布已领取或帖子进入删除，本地写入会被拒绝，旧封面保持可读。
 func (e *Editor) ChangeCover(ctx context.Context, postID int64, sortOrder int, thumbPath string) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	postLock := e.lockPost(postID)
+	postLock.Lock()
+	defer postLock.Unlock()
 
 	pending, pendingErr := e.repo.PendingDelete(ctx, postID)
 	if pendingErr != nil {
@@ -162,8 +181,9 @@ func (e *Editor) Update(ctx context.Context, postID int64, meta Metadata) error 
 		return telegraph.ErrInvalidInput
 	}
 
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	postLock := e.lockPost(postID)
+	postLock.Lock()
+	defer postLock.Unlock()
 
 	// 互斥之后再看待删除状态：排队的编辑可能在撤回完成后才拿到锁，
 	// 此时必须直接失败，绝不能再向 Telegraph 写入页面。
@@ -235,8 +255,9 @@ func (e *Editor) Update(ctx context.Context, postID int64, meta Metadata) error 
 // Republish 把当前版本重新同步到 Telegraph：保留首页路径，逐页编辑现有页面，
 // 分页增长补建新页、缩减把多余旧页改成「图集已更新」并链接首页；短码随媒体身份保留。
 func (e *Editor) Republish(ctx context.Context, postID int64) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	postLock := e.lockPost(postID)
+	postLock.Lock()
+	defer postLock.Unlock()
 
 	pending, pendingErr := e.repo.PendingDelete(ctx, postID)
 	if pendingErr != nil {
@@ -343,8 +364,9 @@ func (e *Editor) Republish(ctx context.Context, postID int64) error {
 // RestorePublish 恢复上一版：切回旧 public_version 与元信息（媒体成员天然保留），
 // 并按旧版本内容重新 EditPage 还原 Telegraph 页面；保留原首页链接，复用 Telegram 文件不重传。
 func (e *Editor) RestorePublish(ctx context.Context, postID int64) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	postLock := e.lockPost(postID)
+	postLock.Lock()
+	defer postLock.Unlock()
 	pending, pendingErr := e.repo.PendingDelete(ctx, postID)
 	if pendingErr != nil {
 		return pendingErr

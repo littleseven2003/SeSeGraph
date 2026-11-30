@@ -63,6 +63,10 @@ func commitPostHandler(deps Deps) gin.HandlerFunc {
 		case errors.Is(enqueueErr, posts.ErrNotUploading):
 			c.JSON(http.StatusConflict, gin.H{"error": "当前状态不允许提交"})
 			return
+		case errors.Is(enqueueErr, posts.ErrControlInvalid):
+			// 过期轮次/已暂停：明确 409，而不是落到 500。
+			c.JSON(http.StatusConflict, gin.H{"error": "上传轮次已过期，请刷新后重试"})
+			return
 		default:
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "校验图片完整性失败"})
 			return

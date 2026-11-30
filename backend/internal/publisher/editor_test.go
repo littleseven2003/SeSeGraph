@@ -263,3 +263,74 @@ func TestEditorRejectsPendingDeleteBeforeRemoteEdit(t *testing.T) {
 		t.Error("待删除时本地记录不应被改动")
 	}
 }
+
+func TestRepublishAndRestoreRetryAfterPageFailure(t *testing.T) {
+	desc := strings.Repeat("一行说明文字\n", 2000)
+	env := newPublishEnv(t, 300, desc)
+	ctx := context.Background()
+	if _, err := env.pub.ProcessOnce(ctx); err != nil {
+		t.Fatalf("初始发布失败: %v", err)
+	}
+	newFailEditor := func(failAt int) *Editor {
+		editor, err := NewEditor(env.repo, func(context.Context) (PageAPI, error) {
+			return &failAfterPages{inner: env.pages, failAt: failAt}, nil
+		}, "https://images.example.com")
+		if err != nil {
+			t.Fatalf("创建编辑器失败: %v", err)
+		}
+		return editor
+	}
+	images, err := env.repo.ListImages(ctx, env.postID)
+	if err != nil {
+		t.Fatalf("读取条目失败: %v", err)
+	}
+	keys := make([]string, 0, len(images))
+	for _, image := range images {
+		keys = append(keys, image.ItemKey)
+	}
+	if err := env.repo.SaveEditDraft(ctx, posts.EditDraft{PostID: env.postID, Title: "发布测试", Description: desc, Keys: keys, Tags: []string{}}); err != nil {
+		t.Fatalf("保存待提交版本失败: %v", err)
+	}
+	if _, err := env.repo.ApplyEditDraft(ctx, env.postID); err != nil {
+		t.Fatalf("应用待提交版本失败: %v", err)
+	}
+	// 第 2 页失败 → 继续更新（换无故障客户端）成功。
+	if err := newFailEditor(2).Republish(ctx, env.postID); err == nil {
+		t.Fatalf("第 2 页失败时 Republish 应报错")
+	}
+	if err := newFailEditor(0).Republish(ctx, env.postID); err != nil {
+		t.Fatalf("故障解除后继续更新应成功: %v", err)
+	}
+	// 再产生一次待提交版本 → 恢复上一版第 2 页失败，重试成功（快照保留）。
+	if err := env.repo.SaveEditDraft(ctx, posts.EditDraft{PostID: env.postID, Title: "发布测试", Description: desc, Keys: keys, Tags: []string{}}); err != nil {
+		t.Fatalf("再次保存失败: %v", err)
+	}
+	if _, err := env.repo.ApplyEditDraft(ctx, env.postID); err != nil {
+		t.Fatalf("再次应用失败: %v", err)
+	}
+	if err := newFailEditor(2).RestorePublish(ctx, env.postID); err == nil {
+		t.Fatalf("恢复中途失败应报错")
+	}
+	if err := newFailEditor(0).RestorePublish(ctx, env.postID); err != nil {
+		t.Fatalf("恢复重试应成功且快照仍在: %v", err)
+	}
+}
+
+// failAfterPages 在第 failAt 次 EditPage 注入上游失败，用于逐页中途失败的端到端测试。
+type failAfterPages struct {
+	inner  PageAPI
+	calls  int
+	failAt int
+}
+
+func (f *failAfterPages) CreatePage(ctx context.Context, request telegraph.PageRequest) (telegraph.Page, error) {
+	return f.inner.CreatePage(ctx, request)
+}
+
+func (f *failAfterPages) EditPage(ctx context.Context, path string, request telegraph.PageRequest) (telegraph.Page, error) {
+	f.calls++
+	if f.failAt > 0 && f.calls == f.failAt {
+		return telegraph.Page{}, telegraph.ErrUpstream
+	}
+	return f.inner.EditPage(ctx, path, request)
+}

@@ -246,10 +246,10 @@ func (r *Repository) ReorderImages(ctx context.Context, postID int64, keys []str
 	defer func() { _ = tx.Rollback() }()
 
 	var status, control string
-	var currentRound int
+	var currentRound, released int
 	err = tx.QueryRowContext(ctx,
-		`SELECT status, COALESCE(control_state, 'running'), COALESCE(upload_round, 0) FROM posts WHERE id = ?`,
-		postID).Scan(&status, &control, &currentRound)
+		`SELECT status, COALESCE(control_state, 'running'), COALESCE(upload_round, 0), COALESCE(worker_released, 0) FROM posts WHERE id = ?`,
+		postID).Scan(&status, &control, &currentRound, &released)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ReorderResult{}, ErrNotFound
 	}
@@ -260,8 +260,8 @@ func (r *Repository) ReorderImages(ctx context.Context, postID int64, keys []str
 	if status == StatusPublishing {
 		return ReorderResult{}, ErrNotUploading
 	}
-	// 已入队但未暂停：Worker 可能即将领取，仍禁止；已入队且 control=paused 表示 ReleaseToQueue 已交还，允许编辑。
-	if status == StatusQueued && control != ControlPaused {
+	// 已入队：只有 Worker 显式交还（worker_released=1）后才允许重排，避免在途写回与新顺序错乱。
+	if status == StatusQueued && released != 1 {
 		return ReorderResult{}, ErrNotUploading
 	}
 	if !(status == StatusUploading || status == StatusQueued || control == ControlPaused) {
@@ -2181,7 +2181,7 @@ func (r *Repository) Enqueue(ctx context.Context, postID int64) ([]int, error) {
 	}
 
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE posts SET status = ?, updated_at = CURRENT_TIMESTAMP
+		`UPDATE posts SET status = ?, worker_released = 0, updated_at = CURRENT_TIMESTAMP
 		 WHERE id = ? AND COALESCE(control_state, 'running') = ?`,
 		StatusQueued, postID, ControlRunning); err != nil {
 		return nil, errors.New("更新帖子状态失败")
@@ -2229,7 +2229,7 @@ func (r *Repository) EnqueueWithIntent(ctx context.Context, postID int64, expect
 		return nil, ErrNotUploading
 	}
 	if intent != nil {
-		if _, err := tx.ExecContext(ctx, `UPDATE posts SET publish_intent = ? WHERE id = ?`, *intent, postID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE posts SET publish_intent = ?, worker_released = 0 WHERE id = ?`, *intent, postID); err != nil {
 			return nil, errors.New("设置发布意图失败")
 		}
 	}
@@ -2764,7 +2764,7 @@ func (r *Repository) Pause(ctx context.Context, postID int64) error {
 // 正在上传中的任务回到排队，上传队列重新领取。
 func (r *Repository) Resume(ctx context.Context, postID int64) error {
 	result, err := r.handle.ExecContext(ctx,
-		`UPDATE posts SET control_state = ?, upload_round = upload_round + 1,
+		`UPDATE posts SET control_state = ?, worker_released = 0, upload_round = upload_round + 1,
 		        status = CASE
 		            WHEN status = ? THEN ?
 		            WHEN status IN (?, ?) THEN
@@ -2806,7 +2806,7 @@ func (r *Repository) Stop(ctx context.Context, postID int64) error {
 // ReleaseToQueue 把上传中途暂停的任务放回队列，等恢复后重新领取。
 func (r *Repository) ReleaseToQueue(ctx context.Context, postID int64) error {
 	_, err := r.handle.ExecContext(ctx,
-		`UPDATE posts SET status = ?, updated_at = CURRENT_TIMESTAMP
+		`UPDATE posts SET status = ?, worker_released = 1, updated_at = CURRENT_TIMESTAMP
 		 WHERE id = ? AND status = ? AND control_state = ?`,
 		StatusQueued, postID, StatusPublishing, ControlPaused)
 	if err != nil {
