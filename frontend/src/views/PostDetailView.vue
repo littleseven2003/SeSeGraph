@@ -13,7 +13,7 @@ import {
   updatePost,
   type PostDetail,
 } from '../api/gallery.ts'
-import { changeCover, fetchMediaBlob, fetchProgress, thumbPath, uploadThumb, type ServerProgress } from '../api/posts.ts'
+import { changeCover, fetchMediaBlob, fetchProgress, pauseTask, resumeTask, thumbPath, uploadThumb, type ServerProgress } from '../api/posts.ts'
 import { MEDIA_FETCH_TIMEOUT_MS, MediaReadTimeoutError, THUMB_DECODE_TIMEOUT_MS, THUMB_MAX_PIXELS, THUMB_SAVE_TIMEOUT_MS, ThumbQueue, renderThumb, withTimeout } from '../utils/thumbs.ts'
 import { ThumbSaveTracker } from '../utils/thumb-retry.ts'
 import { ApiError } from '../api/client.ts'
@@ -560,6 +560,24 @@ async function setCover(sortOrder: number): Promise<void> {
   })
 }
 
+// pauseAndEdit 让上传/同步中的任务先安全收尾再允许修改（暂停后只补缺项）。
+async function pauseAndEdit(): Promise<void> {
+  await run('pause', async () => {
+    await pauseTask(postId.value)
+    notice.value = '已暂停，可修改后再继续上传'
+    await load()
+  })
+}
+
+// resumeWork 恢复暂停任务，服务端会递增上传轮次并只补缺失项。
+async function resumeWork(): Promise<void> {
+  await run('resume', async () => {
+    await resumeTask(postId.value)
+    notice.value = '已继续，只补缺失项'
+    await load()
+  })
+}
+
 async function refreshViews(): Promise<void> {
   await run('views', async () => {
     const result = await refreshPostViews(postId.value)
@@ -677,6 +695,11 @@ onBeforeUnmount(() => {
             <p v-if="progress !== null && progress.publish_intent === 'auto' && progress.publish_state !== 'published' && progress.publish_state !== 'publishing' && progress.publish_state !== 'pending'" class="mt-1 text-xs text-muted">
               自动发布尚未完成{{ progress.publish_error ? '：' + progress.publish_error : '，完成后进度卡会消失' }}
             </p>
+            <div v-if="progress !== null && ['uploading', 'queued', 'publishing'].includes(progress.status)" class="mt-2 flex flex-wrap items-center gap-2">
+              <button v-if="progress.control_state !== 'paused'" type="button" class="inline-flex h-9 items-center rounded-lg border border-line px-3 text-xs font-medium text-muted transition hover:bg-canvas hover:text-ink disabled:opacity-60" :disabled="busy !== ''" @click="pauseAndEdit">暂停并修改</button>
+              <button v-else type="button" class="inline-flex h-9 items-center rounded-lg bg-brand px-3 text-xs font-medium text-brand-ink transition hover:bg-brand-strong disabled:opacity-60" :disabled="busy !== ''" @click="resumeWork">继续上传</button>
+              <p class="text-[11px] text-muted">上传/同步中先暂停再修改；已产生 Telegraph 页面时内容锁定，发布修改后才更新公开内容。</p>
+            </div>
           </div>
 
           <div :id="showProgress ? 'media' : 'progress'" class="rounded-2xl bg-surface p-3 shadow-[0_1px_0_0_rgba(27,26,23,0.05)] sm:p-4">

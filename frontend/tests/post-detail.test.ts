@@ -107,3 +107,10 @@ test('同步中继续轮询，进度锚点等内容就绪再定位', () => {
   assert.ok(view.includes('function followAnchor'), '锚点在内容渲染后定位')
   assert.ok(view.includes('followAnchor()'), '加载完成后触发一次定位')
 })
+
+test('上传/同步中提供「暂停并修改」入口与 Telegraph 锁定提示', () => {
+  const view = source('views/PostDetailView.vue')
+  assert.ok(view.includes('pauseTask') && view.includes('resumeTask'), '暂停/继续接口')
+  assert.ok(view.includes('pauseAndEdit') && view.includes('继续上传'), '上传中可暂停并修改、暂停后可继续')
+  assert.ok(view.includes('已产生 Telegraph 页面时内容锁定'), '已发布内容锁定提示')
+})
