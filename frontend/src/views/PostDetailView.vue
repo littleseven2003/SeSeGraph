@@ -13,7 +13,7 @@ import {
   updatePost,
   type PostDetail,
 } from '../api/gallery.ts'
-import { applyEditDraft, changeCover, fetchMediaBlob, fetchProgress, pauseTask, republishPost, resumeTask, restorePublishPost, saveEditDraft, thumbPath, uploadThumb, type ServerProgress } from '../api/posts.ts'
+import { applyEditDraft, changeCover, fetchMediaBlob, fetchProgress, pauseTask, republishPost, resumeTask, restorePublishPost, saveEditDraft, thumbPath, uploadImage, uploadThumb, type ServerProgress } from '../api/posts.ts'
 import { MEDIA_FETCH_TIMEOUT_MS, MediaReadTimeoutError, THUMB_DECODE_TIMEOUT_MS, THUMB_MAX_PIXELS, THUMB_SAVE_TIMEOUT_MS, ThumbQueue, renderThumb, withTimeout } from '../utils/thumbs.ts'
 import { ThumbSaveTracker } from '../utils/thumb-retry.ts'
 import { ApiError } from '../api/client.ts'
@@ -580,7 +580,18 @@ async function restorePrevPublish(): Promise<void> {
 
 // 已发布编辑态：对待提交版本做逐图增删排序；应用/恢复/发布共用 busy 状态门禁。
 const editingBundle = ref(false)
-const editList = ref<{ itemKey: string; shortCode: string }[]>([])
+const editList = ref<{ itemKey: string; shortCode: string; file?: File }[]>([])
+const bundleAddInput = ref<HTMLInputElement | null>(null)
+function openBundleAdd(): void { bundleAddInput.value?.click() }
+function onBundleAdd(event: Event): void {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+  input.value = ''
+  files.forEach((file, i) => {
+    const key = `pub-${String(Date.now())}-${i}-${Math.random().toString(36).slice(2, 8)}`
+    editList.value.push({ itemKey: key, shortCode: '（待上传）', file })
+  })
+}
 
 function startEditBundle(): void {
   editList.value = (detail.value?.images ?? []).map((image) => ({ itemKey: image.item_key ?? '', shortCode: image.short_code }))
@@ -622,7 +633,15 @@ async function publishBundle(): Promise<void> {
       keys: editList.value.map((item) => item.itemKey),
       cover_sort_order: current.cover_sort_order ?? 0,
     })
-    await applyEditDraft(postId.value)
+    const applied = await applyEditDraft(postId.value)
+    // 追加的新图：apply 已为其建 pending 行，这里按 item_key 只补传新增项，已保留项不重传。
+    let order = 0
+    for (const item of editList.value) {
+      order += 1
+      if (item.file !== undefined) {
+        await uploadImage(postId.value, order, item.file, item.file.type || 'image/jpeg', applied.upload_round, undefined, item.itemKey)
+      }
+    }
     await republishPost(postId.value)
     notice.value = '已发布修改'
     editingBundle.value = false
@@ -773,6 +792,8 @@ onBeforeUnmount(() => {
               </li>
             </ul>
             <div class="mt-2 flex flex-wrap gap-2">
+              <button type="button" class="inline-flex h-9 items-center rounded-lg border border-line px-3 text-xs font-medium text-muted transition hover:bg-canvas hover:text-ink disabled:opacity-60" :disabled="busy !== ''" @click="openBundleAdd">追加图片</button>
+              <input ref="bundleAddInput" type="file" accept="image/*" multiple class="hidden" @change="onBundleAdd" />
               <button type="button" class="inline-flex h-9 items-center rounded-lg bg-brand px-3 text-xs font-medium text-brand-ink transition hover:bg-brand-strong disabled:opacity-60" :disabled="busy !== ''" @click="publishBundle">发布修改</button>
               <button type="button" class="inline-flex h-9 items-center rounded-lg border border-line px-3 text-xs font-medium text-muted transition hover:bg-canvas hover:text-ink disabled:opacity-60" :disabled="busy !== ''" @click="cancelEditBundle">取消</button>
             </div>

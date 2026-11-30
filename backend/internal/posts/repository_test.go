@@ -700,3 +700,24 @@ func TestRestorePublishVersionRevertsToPrevious(t *testing.T) {
 		t.Fatalf("恢复后 title=%q public_version=%d，期望 原版/0", title, pv)
 	}
 }
+
+func TestBeginRepublishMaintenanceWindow(t *testing.T) {
+	repo := newTestRepository(t)
+	ctx := context.Background()
+	id, err := repo.CreateWithImages(ctx, Post{Title: "x", ImageCount: 1, UploadMode: "photo", Status: StatusUploading}, []string{"k1"})
+	if err != nil {
+		t.Fatalf("建帖失败: %v", err)
+	}
+	if err := repo.BeginRepublish(ctx, id, []string{"a"}, []string{"u1"}); err != nil {
+		t.Fatalf("进入维护窗口失败: %v", err)
+	}
+	if active, err := repo.MaintenanceActive(ctx, id); err != nil || !active {
+		t.Fatalf("应处于维护窗口 active=%v err=%v", active, err)
+	}
+	if err := repo.FinishRepublish(ctx, id, false); err != nil {
+		t.Fatalf("结束维护窗口失败: %v", err)
+	}
+	if active, _ := repo.MaintenanceActive(ctx, id); active {
+		t.Fatalf("失败结束后维护窗口应解除")
+	}
+}

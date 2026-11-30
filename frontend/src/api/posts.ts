@@ -222,9 +222,10 @@ export async function saveEditDraft(postId: number, payload: EditDraftPayload): 
   })
 }
 
-// applyEditDraft 把待提交版本应用为当前公开版本（版本成员原子切换）。
-export async function applyEditDraft(postId: number): Promise<void> {
-  await adminRequest(`/api/posts/${postId}/edit-draft/apply`, { method: 'POST' })
+// applyEditDraft 把待提交版本应用为当前公开版本（版本成员原子切换），返回新上传轮次。
+export async function applyEditDraft(postId: number): Promise<{ upload_round: number; image_count: number }> {
+  const response = await adminRequest(`/api/posts/${postId}/edit-draft/apply`, { method: 'POST' })
+  return (await response.json()) as { upload_round: number; image_count: number }
 }
 
 // changeCover 更换封面：序号必填，缩略图可选（已发布帖先改远端再回写本地）。

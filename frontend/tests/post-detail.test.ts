@@ -131,3 +131,9 @@ test('已发布编辑态：逐图排序/删除 + 发布修改(apply→republish)
   const api = source('api/posts.ts')
   assert.ok(api.includes('export async function applyEditDraft(') && api.includes('/edit-draft/apply'), '应用接口')
 })
+
+test('已发布编辑可追加新图并按 item_key 补传', () => {
+  const view = source('views/PostDetailView.vue')
+  assert.ok(view.includes('onBundleAdd') && view.includes('追加图片'), '追加图片入口')
+  assert.ok(view.includes('uploadImage(postId.value, order, item.file') && view.includes('applied.upload_round'), '按轮次补传新增项')
+})
