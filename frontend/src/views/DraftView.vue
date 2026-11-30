@@ -19,6 +19,8 @@ import {
   evaluateMedia,
   isAnimatedImage,
   keepOriginalAfterCompress,
+  photoDimensionProblem,
+  readImageSize,
 } from '../utils/media.ts'
 import { blurEnabled } from '../utils/blur.ts'
 import { clearDraft, draftState, hasDraft } from '../stores/draft.ts'
@@ -175,8 +177,10 @@ async function publish(): Promise<void> {
       if (image.kind !== 'video') {
         const animated = await isAnimatedImage(image.file, image.name)
         const animatedKind = animated ? (image.name.toLowerCase().endsWith('.gif') ? 'gif' as const : 'other' as const) : undefined
+        // 静态图再按 Telegram photo 尺寸规则校验：超限时开启自动压缩会等比缩放到合规。
+        const dimensionProblem = animated ? '' : photoDimensionProblem(await readImageSize(image.file).catch(() => null))
         const verdict = evaluateMedia(
-          { kind: 'image', size: image.size, compressed: false, animated, animatedKind },
+          { kind: 'image', size: image.size, compressed: false, animated, animatedKind, dimensionProblem },
           mode,
           autoCompress,
         )
@@ -188,7 +192,8 @@ async function publish(): Promise<void> {
         if (verdict.state === 'pending') {
           try {
             const result = await compressImage(file, target)
-            if (!keepOriginalAfterCompress(image.size, result.toSize, limit)) {
+            // 尺寸超限时必须采用压缩产物，不能保留仍不合规的原件。
+            if (!keepOriginalAfterCompress(image.size, result.toSize, limit) || dimensionProblem !== '') {
               file = result.blob
               mime = result.blob.type || 'image/webp'
             }

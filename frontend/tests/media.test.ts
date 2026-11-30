@@ -13,6 +13,7 @@ import {
   compressionGate,
   compressionSummary,
   fitScale,
+  photoDimensionProblem,
   formatDuration,
   limitForMedia,
   mediaKind,
@@ -308,4 +309,21 @@ test('压缩门禁在解码前决定：尺寸读不到就保留原图或拦截',
   assert.equal(compressionGate(12_000, limit, { width: 20_000, height: 10_000 }), 'block')
   // 正常尺寸才进入压缩。
   assert.equal(compressionGate(12_000, limit, { width: 1920, height: 1080 }), 'compress')
+})
+
+
+test('Telegram photo 尺寸规则：宽高之和与长宽比', () => {
+  assert.equal(photoDimensionProblem(null), '', '尺寸未知不拦')
+  assert.equal(photoDimensionProblem({ width: 4032, height: 3024 }), '', '常规照片合规')
+  assert.match(photoDimensionProblem({ width: 9000, height: 6000 }), /宽高之和/, '宽高和超限')
+  assert.match(photoDimensionProblem({ width: 9500, height: 400 }), /长宽比/, '宽高和合规但长宽比超限')
+})
+
+test('静态图尺寸超限：开启自动压缩转待压缩，关闭则拦截', () => {
+  const base = { kind: 'image' as const, size: 1_000_000, compressed: false }
+  const problem = photoDimensionProblem({ width: 9000, height: 6000 })
+  assert.equal(evaluateMedia({ ...base, dimensionProblem: problem }, 'photo', true).state, 'pending', '开启压缩→等比缩放到合规')
+  assert.equal(evaluateMedia({ ...base, dimensionProblem: problem }, 'photo', false).state, 'blocked', '关闭压缩→拦截')
+  assert.equal(evaluateMedia({ ...base, animated: true, dimensionProblem: problem }, 'photo', true).state, 'blocked', '动图不压缩且尺寸超限拦截')
+  assert.equal(evaluateMedia({ ...base }, 'photo', true).state, 'ok', '无尺寸问题照常通过')
 })

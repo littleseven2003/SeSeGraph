@@ -518,6 +518,16 @@ export function detailUploadModeLabel(mode: string): string {
   return mode === 'document' ? '原图模式' : '省流量模式'
 }
 
+// Telegram sendPhoto 的尺寸约束：宽高之和 ≤ 10000px、长宽比 ≤ 20:1（体积上限等于 photo 上限 10MB）。
+// 返回不满足时的中文说明；尺寸未知（null）时返回空串，交给解码/上传环节兜底。
+export function photoDimensionProblem(size: { width: number; height: number } | null): string {
+  if (size === null || size.width <= 0 || size.height <= 0) return ''
+  if (size.width + size.height > COMPRESS_MAX_DIMENSION_SUM) return `宽高之和超过 ${COMPRESS_MAX_DIMENSION_SUM} 像素`
+  const aspect = size.width / size.height
+  if (aspect > COMPRESS_MAX_ASPECT || 1 / aspect > COMPRESS_MAX_ASPECT) return `长宽比超过 ${COMPRESS_MAX_ASPECT}:1`
+  return ''
+}
+
 // 判定只看原始体积与是否已压缩，切换模式或开关都可以重算，不会改动原图。
 // 超过触发值且合规才提示可压缩；动图始终保留动画，只按上限放行或提示超限。
 export function evaluateMedia(input: {
@@ -528,9 +538,18 @@ export function evaluateMedia(input: {
   animatedKind?: 'gif' | 'other'
   failed?: boolean
   keptOriginal?: boolean
+  /** 静态图尺寸超出 Telegram photo 约束时的说明（动图不传，保留既有处理）。 */
+  dimensionProblem?: string
 }, mode: UploadMode, autoCompress: boolean): MediaEvaluation {
   if (input.kind === 'video') {
     return input.size <= MAX_VIDEO_BYTES ? { state: 'ok', label: '满足' } : { state: 'blocked', label: '超 20MB' }
+  }
+  // 静态图尺寸超出 Telegram photo 约束：开启自动压缩时等比缩放到合规，否则拦截提示换图/裁剪/选原图。
+  if (input.dimensionProblem) {
+    if (input.compressed) return { state: 'blocked', label: input.dimensionProblem }
+    if (input.animated) return { state: 'blocked', label: input.dimensionProblem }
+    if (!autoCompress) return { state: 'blocked', label: input.dimensionProblem }
+    return { state: 'pending', label: '待压缩' }
   }
   const limit = mode === 'document' ? DOCUMENT_LIMIT_BYTES : PHOTO_LIMIT_BYTES
   const threshold = compressThresholdFor(mode)
