@@ -538,6 +538,19 @@ func (r *Repository) ApplyEditDraft(ctx context.Context, postID int64) (ReorderR
 		seen[trimmed] = true
 	}
 
+	// 切换公开版本前确认每个条目都已存图（新增项须先暂存并补传完成，D 仍 pending 时拒绝切换）。
+	for _, key := range keys {
+		var rowStatus string
+		scanErr := tx.QueryRowContext(ctx,
+			`SELECT COALESCE(status, '') FROM post_images WHERE post_id = ? AND item_key = ?`, postID, strings.TrimSpace(key)).Scan(&rowStatus)
+		if errors.Is(scanErr, sql.ErrNoRows) || (scanErr == nil && rowStatus != ImageStatusStored) {
+			return result, errors.New("新增媒体尚未存图，无法切换公开版本")
+		}
+		if scanErr != nil && !errors.Is(scanErr, sql.ErrNoRows) {
+			return result, errors.New("校验条目状态失败")
+		}
+	}
+
 	var publicVersion, draftVersion int
 	if err := tx.QueryRowContext(ctx,
 		`SELECT COALESCE(public_version, 0), COALESCE(draft_version, 0) FROM posts WHERE id = ?`, postID).
@@ -1847,38 +1860,43 @@ func (r *Repository) attachImage(ctx context.Context, image Image, round int) (A
 	var previous, previousThumb, rowStatus string
 	// useKey 决定按稳定条目身份还是按序号寻址。老帖没有 item_key 占位行时回落到序号，
 	// 保证旧任务仍能续传；只有声明过的 key 才按 key 精确更新。
+	// 新式 keyed 行数量（排除 legacy-<id> 旧任务）：新式任务必须按 key 精确寻址，旧任务允许按序号续传。
+	var modernKeyed int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM post_images WHERE post_id = ? AND COALESCE(item_key, '') <> '' AND item_key NOT LIKE 'legacy-%'`,
+		image.PostID).Scan(&modernKeyed); err != nil {
+		return AttachResult{}, errors.New("读取图片记录失败")
+	}
 	useKey := image.ItemKey != ""
 	if useKey {
 		err = tx.QueryRowContext(ctx,
 			`SELECT temp_file_path, COALESCE(thumb_path, ''), COALESCE(status, '') FROM post_images WHERE post_id = ? AND item_key = ?`,
 			image.PostID, image.ItemKey).Scan(&previous, &previousThumb, &rowStatus)
 		if errors.Is(err, sql.ErrNoRows) {
-			// 未知/已删/跨帖 key 直接拒绝，绝不回退按序号覆盖，避免传错图。
-			return AttachResult{}, ErrItemUnknown
-		}
-		if err != nil {
+			// key 不存在：仅旧版任务（无新式 key 行）允许回退按序号补缺；新式任务拒绝，防错写。
+			if modernKeyed > 0 {
+				return AttachResult{}, ErrItemUnknown
+			}
+			useKey = false
+		} else if err != nil {
 			return AttachResult{}, errors.New("读取图片记录失败")
-		}
-		if status == StatusCompleted && rowStatus != ImageStatusPending {
+		} else if status == StatusCompleted && rowStatus != ImageStatusPending {
 			return AttachResult{}, ErrNotUploading
 		}
 	}
 	if !useKey {
-		// 缺 item_key：若该帖已有带 key 的行（新式按 key 寻址的任务），一律拒绝按序号写，防止错写；
-		// 仅「纯旧帖（无任何 key 行，v15 未完成任务首次补占位）」允许按序号续传。
-		var keyed int
-		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM post_images WHERE post_id = ? AND COALESCE(item_key, '') <> ''`, image.PostID).Scan(&keyed); err != nil {
-			return AttachResult{}, errors.New("读取图片记录失败")
-		}
-		if keyed > 0 {
+		// 缺 key 或旧版回退按序号：新式 keyed 任务拒绝；旧版/纯旧帖按序号补缺（缺行则新插）。
+		if modernKeyed > 0 {
 			return AttachResult{}, ErrItemUnknown
 		}
 		err = tx.QueryRowContext(ctx,
-			`SELECT temp_file_path, COALESCE(thumb_path, '') FROM post_images WHERE post_id = ? AND sort_order = ?`,
-			image.PostID, image.SortOrder).Scan(&previous, &previousThumb)
+			`SELECT temp_file_path, COALESCE(thumb_path, ''), COALESCE(status, '') FROM post_images WHERE post_id = ? AND sort_order = ?`,
+			image.PostID, image.SortOrder).Scan(&previous, &previousThumb, &rowStatus)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return AttachResult{}, errors.New("读取图片记录失败")
+		}
+		if err == nil && status == StatusCompleted && rowStatus != ImageStatusPending {
+			return AttachResult{}, ErrNotUploading
 		}
 	}
 

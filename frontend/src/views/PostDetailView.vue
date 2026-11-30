@@ -636,6 +636,7 @@ async function publishBundle(): Promise<void> {
   }
   const current = detail.value
   if (current === null) return
+  const isPublished = current.publish_state === 'published'
   await run('publish', async () => {
     await saveEditDraft(postId.value, {
       title: current.title,
@@ -645,18 +646,24 @@ async function publishBundle(): Promise<void> {
       keys: editList.value.map((item) => item.itemKey),
       cover_sort_order: current.cover_sort_order ?? 0,
     })
-    // 先暂存新增媒体的 pending 行并补传完成，再切公开版本：避免切版本后完成态拒绝上传新增项。
-    const staged = await stageEditDraft(postId.value)
-    let order = 0
-    for (const item of editList.value) {
-      order += 1
-      if (item.file !== undefined) {
-        await uploadImage(postId.value, order, item.file, item.file.type || 'image/jpeg', staged.upload_round, undefined, item.itemKey)
+    if (isPublished) {
+      // 先暂存新增媒体的 pending 行并补传完成，再切公开版本：避免切版本后完成态拒绝上传新增项。
+      const staged = await stageEditDraft(postId.value)
+      let order = 0
+      for (const item of editList.value) {
+        order += 1
+        if (item.file !== undefined) {
+          await uploadImage(postId.value, order, item.file, item.file.type || 'image/jpeg', staged.upload_round, undefined, item.itemKey)
+        }
       }
+      await applyEditDraft(postId.value)
+      await republishPost(postId.value)
+      notice.value = '已发布修改'
+    } else {
+      // 普通草稿：应用待提交版本（媒体按 key 重排/增删），不涉及 Telegraph 发布。
+      await applyEditDraft(postId.value)
+      notice.value = '草稿已更新'
     }
-    await applyEditDraft(postId.value)
-    await republishPost(postId.value)
-    notice.value = '已发布修改'
     editingBundle.value = false
     await load()
   })
@@ -792,6 +799,10 @@ onBeforeUnmount(() => {
             <button type="button" class="inline-flex h-9 items-center rounded-lg border border-line px-3 text-xs font-medium text-muted transition hover:bg-canvas hover:text-ink disabled:opacity-60" :disabled="busy !== ''" @click="startEditBundle">编辑图集</button>
             <button type="button" class="inline-flex h-9 items-center rounded-lg bg-brand px-3 text-xs font-medium text-brand-ink transition hover:bg-brand-strong disabled:opacity-60" :disabled="busy !== ''" @click="continuePublish">继续更新</button>
             <button type="button" class="inline-flex h-9 items-center rounded-lg border border-line px-3 text-xs font-medium text-muted transition hover:bg-canvas hover:text-ink disabled:opacity-60" :disabled="busy !== ''" @click="restorePrevPublish">恢复上一版</button>
+          </div>
+          <div v-if="detail !== null && detail.status === 'uploading' && !editingBundle" class="mb-3 flex flex-wrap items-center gap-2 rounded-xl bg-canvas px-3 py-2">
+            <span class="text-xs text-muted">草稿：可编辑增删排序并保存（从服务端待提交版本重建，刷新/关页可恢复）</span>
+            <button type="button" class="inline-flex h-9 items-center rounded-lg border border-line px-3 text-xs font-medium text-muted transition hover:bg-canvas hover:text-ink disabled:opacity-60" :disabled="busy !== ''" @click="startEditBundle">编辑图集</button>
           </div>
           <div v-if="editingBundle && detail !== null" class="mb-3 rounded-xl bg-canvas p-3">
             <p class="text-xs text-muted">编辑待提交版本：逐图删除/排序，发布修改后才切为公开版本（不影响访客当前所见）</p>

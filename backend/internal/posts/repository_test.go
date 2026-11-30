@@ -635,6 +635,12 @@ func TestApplyEditDraftSwitchesPublicVersionMembers(t *testing.T) {
 	if err := repo.SaveEditDraft(ctx, EditDraft{PostID: id, Title: "新版", Keys: []string{"k1", "k3"}, Tags: []string{}}); err != nil {
 		t.Fatalf("保存待提交版本失败: %v", err)
 	}
+	if _, err := repo.StageEditDraft(ctx, id); err != nil {
+		t.Fatalf("暂存失败: %v", err)
+	}
+	if _, err := repo.handle.ExecContext(ctx, `UPDATE post_images SET status=?, remote_file_id='f3' WHERE post_id=? AND item_key='k3'`, ImageStatusStored, id); err != nil {
+		t.Fatalf("补传 k3 失败: %v", err)
+	}
 	if _, err := repo.ApplyEditDraft(ctx, id); err != nil {
 		t.Fatalf("应用版本失败: %v", err)
 	}
@@ -678,6 +684,12 @@ func TestRestorePublishVersionRevertsToPrevious(t *testing.T) {
 	_ = repo.handle.QueryRowContext(ctx, `SELECT short_code FROM post_images WHERE post_id=? AND item_key='k2'`, id).Scan(&code2)
 	if err := repo.SaveEditDraft(ctx, EditDraft{PostID: id, Title: "新版", Keys: []string{"k1", "k3"}, Tags: []string{}}); err != nil {
 		t.Fatalf("保存待提交版本失败: %v", err)
+	}
+	if _, err := repo.StageEditDraft(ctx, id); err != nil {
+		t.Fatalf("暂存失败: %v", err)
+	}
+	if _, err := repo.handle.ExecContext(ctx, `UPDATE post_images SET status=?, remote_file_id='f3' WHERE post_id=? AND item_key='k3'`, ImageStatusStored, id); err != nil {
+		t.Fatalf("补传 k3 失败: %v", err)
 	}
 	if _, err := repo.ApplyEditDraft(ctx, id); err != nil {
 		t.Fatalf("应用版本失败: %v", err)
@@ -734,6 +746,12 @@ func TestRestorePublishVersionSnapshotRetainedForRetry(t *testing.T) {
 	if err := repo.SaveEditDraft(ctx, EditDraft{PostID: id, Title: "新版", Keys: []string{"k2"}, Tags: []string{}}); err != nil {
 		t.Fatalf("保存失败: %v", err)
 	}
+	if _, err := repo.StageEditDraft(ctx, id); err != nil {
+		t.Fatalf("暂存失败: %v", err)
+	}
+	if _, err := repo.handle.ExecContext(ctx, `UPDATE post_images SET status=?, remote_file_id='f2' WHERE post_id=? AND item_key='k2'`, ImageStatusStored, id); err != nil {
+		t.Fatalf("补传 k2 失败: %v", err)
+	}
 	if _, err := repo.ApplyEditDraft(ctx, id); err != nil {
 		t.Fatalf("应用失败: %v", err)
 	}
@@ -782,6 +800,12 @@ func TestPublishInfoUsesVersionMemberOrder(t *testing.T) {
 	if err := repo.SaveEditDraft(ctx, EditDraft{PostID: id, Title: "新", Keys: []string{"k1", "k3"}, Tags: []string{}}); err != nil {
 		t.Fatalf("保存失败: %v", err)
 	}
+	if _, err := repo.StageEditDraft(ctx, id); err != nil {
+		t.Fatalf("暂存失败: %v", err)
+	}
+	if _, err := repo.handle.ExecContext(ctx, `UPDATE post_images SET status=?, remote_file_id='f3' WHERE post_id=? AND item_key='k3'`, ImageStatusStored, id); err != nil {
+		t.Fatalf("补传 k3 失败: %v", err)
+	}
 	if _, err := repo.ApplyEditDraft(ctx, id); err != nil {
 		t.Fatalf("应用失败: %v", err)
 	}
@@ -796,5 +820,31 @@ func TestPublishInfoUsesVersionMemberOrder(t *testing.T) {
 	}
 	if len(keys) != 2 || keys[0] != "k1" || keys[1] != "k3" {
 		t.Fatalf("发布取图顺序 = %v，期望 [k1 k3]（不含已删 k2、按成员顺序）", keys)
+	}
+}
+
+func TestApplyEditDraftRejectsPendingNewMedia(t *testing.T) {
+	repo := newTestRepository(t)
+	ctx := context.Background()
+	id, err := repo.CreateWithImages(ctx, Post{Title: "原", ImageCount: 1, UploadMode: "photo", Status: StatusUploading}, []string{"k1"})
+	if err != nil {
+		t.Fatalf("建帖失败: %v", err)
+	}
+	_, _ = repo.handle.ExecContext(ctx, `UPDATE post_images SET status=?, remote_file_id='f' WHERE post_id=?`, ImageStatusStored, id)
+	_, _ = repo.handle.ExecContext(ctx, `UPDATE posts SET is_public=1, status=? WHERE id=?`, StatusCompleted, id)
+	if err := repo.SaveEditDraft(ctx, EditDraft{PostID: id, Title: "新", Keys: []string{"k1", "k3"}, Tags: []string{}}); err != nil {
+		t.Fatalf("保存失败: %v", err)
+	}
+	if _, err := repo.StageEditDraft(ctx, id); err != nil {
+		t.Fatalf("暂存失败: %v", err)
+	}
+	// k3 仍 pending：切换应被拒绝。
+	if _, err := repo.ApplyEditDraft(ctx, id); err == nil {
+		t.Fatalf("新增项 pending 时不应允许切换公开版本")
+	}
+	// 存图后再切成功。
+	_, _ = repo.handle.ExecContext(ctx, `UPDATE post_images SET status=?, remote_file_id='f3' WHERE post_id=? AND item_key='k3'`, ImageStatusStored, id)
+	if _, err := repo.ApplyEditDraft(ctx, id); err != nil {
+		t.Fatalf("存图后应可切换: %v", err)
 	}
 }

@@ -147,3 +147,9 @@ test('已发布编辑先暂存补传再切版本、编辑态从服务端读草�
   const api = source('api/posts.ts')
   assert.ok(api.includes('/edit-draft/stage'), '暂存接口')
 })
+
+test('普通草稿详情也提供编辑入口并从服务端读草稿', () => {
+  const view = source('views/PostDetailView.vue')
+  assert.ok(view.includes("detail.status === 'uploading'") && view.includes('草稿：可编辑增删排序'), '普通草稿编辑入口')
+  assert.ok(view.includes('草稿已更新'), '草稿应用分支')
+})

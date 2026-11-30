@@ -94,7 +94,8 @@ func uploadImageHandler(deps Deps, limiter *uploadLimiter) gin.HandlerFunc {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "读取帖子失败"})
 			return
 		}
-		if post.Status != posts.StatusUploading {
+		// 完成态的已发布图集允许把暂存的新媒体 pending 行补传（发布修改存齐阶段）；具体行级限制在 AttachImage 内。
+		if post.Status != posts.StatusUploading && post.Status != posts.StatusCompleted {
 			c.JSON(http.StatusConflict, gin.H{"error": "当前状态不允许继续上传"})
 			return
 		}
