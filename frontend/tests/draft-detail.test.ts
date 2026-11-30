@@ -30,3 +30,16 @@ test('详情页在草稿绑定时直接渲染既有草稿编辑器', () => {
   assert.ok(view.includes('draftState.postId === postId.value'), '当前帖与草稿绑定一致才进入草稿模式')
   assert.ok(view.includes('<DraftView v-if="draftBound" embedded />'), '草稿模式内嵌渲染')
 })
+
+test('建帖携带有序 item_keys、上传按 item_key、进度回收 key', () => {
+  const wb = read('views/WorkbenchView.vue')
+  assert.ok(wb.includes('item_keys: draftImages.map((item) => item.key)'), '草稿建帖带 key 清单')
+  assert.ok(wb.includes('item_keys: tiles.value.map((item) => item.id)'), '一键提交建帖带 key 清单')
+  assert.ok(wb.includes('item.tile.id)'), '上传按稳定条目身份')
+  const dv = read('views/DraftView.vue')
+  assert.ok(dv.includes('item_keys: draftState.images.map((image) => image.key)'), '草稿直提建帖带 key 清单')
+  assert.ok(dv.includes('0, undefined, image.key)'), '草稿上传按稳定条目身份')
+  const api = read('api/posts.ts')
+  assert.ok(api.includes('item_key?: string'), '进度项带 item_key')
+  assert.ok(api.includes('&key=${encodeURIComponent(itemKey)}'), '上传请求带 key')
+})

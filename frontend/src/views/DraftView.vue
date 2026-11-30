@@ -219,6 +219,7 @@ async function publish(): Promise<void> {
         author_name: draftState.meta.authorName.trim(),
         upload_mode: draftState.meta.uploadMode,
         image_count: draftState.images.length,
+        item_keys: draftState.images.map((image) => image.key),
         cover_thumbnail: cover !== null ? cover.dataUrl : '',
         cover_sort_order: chosen !== undefined ? coverIndex.value + 1 : 0,
         publish_intent: draftState.meta.publishIntent === 'auto' ? 'auto' : undefined,
@@ -230,7 +231,7 @@ async function publish(): Promise<void> {
     }
     for (const [index, image] of draftState.images.entries()) {
       const payload = payloads[index]
-      const uploaded = await uploadImage(postID, index + 1, payload.file, payload.mime, 0)
+      const uploaded = await uploadImage(postID, index + 1, payload.file, payload.mime, 0, undefined, image.key)
       // 小图在导入时已生成，随原件一起回存；失败只当缓存缺失，不影响存图与发布。
       if (image.thumbBlob !== undefined && uploaded.media_version !== '') {
         await uploadThumb(postID, index + 1, uploaded.media_version, image.thumbBlob).catch(() => undefined)

@@ -17,6 +17,8 @@ export interface CreatePostPayload {
   tags: string[]
   /** draft=true 表示先建立私有草稿（允许标题为空），稍后补标题与上传。 */
   draft?: boolean
+  /** item_keys 是有序稳定条目身份清单（与 image_count 等长），用于预建 pending 行与按 key 上传。 */
+  item_keys?: string[]
 }
 
 export interface CreatedPost {
@@ -77,6 +79,7 @@ export interface CommitResult {
 
 export interface ServerProgressImage {
   sort_order: number
+  item_key?: string
   status: string
   error?: string
 }
@@ -122,13 +125,15 @@ export async function uploadImage(
   mime: string,
   round: number,
   signal?: AbortSignal,
+  itemKey?: string,
 ): Promise<UploadedImage> {
   // 单张上传必须有时限：低配链路卡住时给出明确失败，而不是让队列无限等待。
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 5 * 60 * 1000)
   let response: Response
   try {
-    response = await adminRequest(`/api/posts/${postId}/images?sort=${sortOrder}&round=${round}`, {
+    const keyQuery = itemKey !== undefined && itemKey !== '' ? `&key=${encodeURIComponent(itemKey)}` : ''
+    response = await adminRequest(`/api/posts/${postId}/images?sort=${sortOrder}&round=${round}${keyQuery}`, {
       method: 'POST',
       headers: mime === '' ? undefined : { 'Content-Type': mime },
       body: blob,

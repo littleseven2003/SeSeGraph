@@ -63,6 +63,8 @@ var (
 	ErrPublishBusy = errors.New("帖子正在发布流程中")
 	// ErrTaskRunning 表示帖子仍在进行中的任务里，删除会与队列交错。
 	ErrTaskRunning = errors.New("任务正在进行中")
+	// ErrItemUnknown 表示上传带的 item_key 不在该帖已声明的条目里（未知、已删或跨帖）。
+	ErrItemUnknown = errors.New("条目未知或已删除")
 )
 
 // Post 是帖子元数据。
@@ -127,6 +129,8 @@ type Image struct {
 	ID           int64
 	PostID       int64
 	SortOrder    int
+	// ItemKey 是稳定的条目身份，导入时生成，序号只做展示。
+	ItemKey      string
 	ShortCode    string
 	MimeType     string
 	FileSize     int64
@@ -163,6 +167,45 @@ type Repository struct {
 // NewRepository 基于现有数据库连接创建仓储。
 func NewRepository(handle *sql.DB) *Repository {
 	return &Repository{handle: handle}
+}
+
+// CreateImages 为一组稳定条目预建 pending 行：keys 的顺序即展示序号（1..N）。
+// 每条分配短码与内容版本；之后上传按 item_key 更新对应行，序号由编辑事务维护。
+// 新条目身份非空且在同一帖内唯一，配合唯一索引 (post_id, item_key) 保证稳定寻址。
+func (r *Repository) CreateImages(ctx context.Context, postID int64, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	tx, err := r.handle.BeginTx(ctx, nil)
+	if err != nil {
+		return errors.New("开启条目事务失败")
+	}
+	defer func() { _ = tx.Rollback() }()
+	for index, key := range keys {
+		trimmed := strings.TrimSpace(key)
+		if trimmed == "" {
+			return errors.New("条目身份不能为空")
+		}
+		code, codeErr := newShortCode()
+		if codeErr != nil {
+			return codeErr
+		}
+		version, versionErr := newMediaVersion()
+		if versionErr != nil {
+			return versionErr
+		}
+		if _, execErr := tx.ExecContext(ctx,
+			`INSERT INTO post_images (post_id, sort_order, item_key, short_code, mime_type, file_size, temp_file_path, status, media_version)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			postID, index+1, trimmed, code, "image/jpeg", 0, "", "pending", version,
+		); execErr != nil {
+			return errors.New("预建条目失败")
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return errors.New("提交条目事务失败")
+	}
+	return nil
 }
 
 // SetPublishIntent 在帖子仍处于上传中时写入发布意图，供提交入队时决定是否自动发布。
@@ -865,7 +908,7 @@ func (r *Repository) PublishInfo(ctx context.Context, postID int64) (*PublishInf
 		}
 	}
 	rows, err := r.handle.QueryContext(ctx,
-		`SELECT id, sort_order, short_code, mime_type, file_size, temp_file_path, status, error_message
+		`SELECT id, sort_order, item_key, short_code, mime_type, file_size, temp_file_path, status, error_message
 		 FROM post_images WHERE post_id = ? AND status = ? ORDER BY sort_order`,
 		postID, ImageStatusStored)
 	if err != nil {
@@ -874,7 +917,7 @@ func (r *Repository) PublishInfo(ctx context.Context, postID int64) (*PublishInf
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		image := Image{PostID: postID}
-		if err := rows.Scan(&image.ID, &image.SortOrder, &image.ShortCode, &image.MimeType,
+		if err := rows.Scan(&image.ID, &image.SortOrder, &image.ItemKey, &image.ShortCode, &image.MimeType,
 			&image.FileSize, &image.TempFilePath, &image.Status, &image.ErrorMessage); err != nil {
 			return nil, errors.New("读取图片列表失败")
 		}
@@ -1070,11 +1113,27 @@ func (r *Repository) attachImage(ctx context.Context, image Image, round int) (A
 	}
 
 	var previous, previousThumb string
-	err = tx.QueryRowContext(ctx,
-		`SELECT temp_file_path, COALESCE(thumb_path, '') FROM post_images WHERE post_id = ? AND sort_order = ?`,
-		image.PostID, image.SortOrder).Scan(&previous, &previousThumb)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return AttachResult{}, errors.New("读取图片记录失败")
+	// useKey 决定按稳定条目身份还是按序号寻址。老帖没有 item_key 占位行时回落到序号，
+	// 保证旧任务仍能续传；只有声明过的 key 才按 key 精确更新。
+	useKey := image.ItemKey != ""
+	if useKey {
+		err = tx.QueryRowContext(ctx,
+			`SELECT temp_file_path, COALESCE(thumb_path, '') FROM post_images WHERE post_id = ? AND item_key = ?`,
+			image.PostID, image.ItemKey).Scan(&previous, &previousThumb)
+		if errors.Is(err, sql.ErrNoRows) {
+			useKey = false
+			err = nil
+		} else if err != nil {
+			return AttachResult{}, errors.New("读取图片记录失败")
+		}
+	}
+	if !useKey {
+		err = tx.QueryRowContext(ctx,
+			`SELECT temp_file_path, COALESCE(thumb_path, '') FROM post_images WHERE post_id = ? AND sort_order = ?`,
+			image.PostID, image.SortOrder).Scan(&previous, &previousThumb)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return AttachResult{}, errors.New("读取图片记录失败")
+		}
 	}
 
 	if image.ShortCode == "" {
@@ -1091,7 +1150,21 @@ func (r *Repository) attachImage(ctx context.Context, image Image, round int) (A
 		return AttachResult{}, versionErr
 	}
 
-	if _, err := tx.ExecContext(ctx,
+	if useKey {
+		// 按 key 只更新已声明的行，序号由编辑事务维护，上传本身不改 sort_order。
+		res, updateErr := tx.ExecContext(ctx,
+			`UPDATE post_images SET
+				mime_type = ?, file_size = ?, temp_file_path = ?, status = ?,
+				error_message = '', media_version = ?, thumb_path = '', thumb_bytes = 0, thumb_at = NULL
+			 WHERE post_id = ? AND item_key = ?`,
+			image.MimeType, image.FileSize, image.TempFilePath, image.Status, version, image.PostID, image.ItemKey)
+		if updateErr != nil {
+			return AttachResult{}, errors.New("保存图片记录失败")
+		}
+		if affected, _ := res.RowsAffected(); affected == 0 {
+			return AttachResult{}, ErrItemUnknown
+		}
+	} else if _, err := tx.ExecContext(ctx,
 		`INSERT INTO post_images (post_id, sort_order, short_code, mime_type, file_size, temp_file_path, status, media_version)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(post_id, sort_order) DO UPDATE SET
@@ -1358,17 +1431,17 @@ func (r *Repository) Enqueue(ctx context.Context, postID int64) ([]int, error) {
 // ListImages 返回帖子的全部图片记录，按序号升序。
 func (r *Repository) ListImages(ctx context.Context, postID int64) ([]Image, error) {
 	rows, err := r.handle.QueryContext(ctx,
-		`SELECT id, sort_order, short_code, mime_type, file_size, temp_file_path, status, error_message
+		`SELECT id, sort_order, item_key, short_code, mime_type, file_size, temp_file_path, status, error_message
 		 FROM post_images WHERE post_id = ? ORDER BY sort_order`, postID)
 	if err != nil {
-		return nil, errors.New("读取图片列表失败")
+		return nil, fmt.Errorf("读取图片列表失败: %w", err)
 	}
 	defer rows.Close()
 
 	var images []Image
 	for rows.Next() {
 		image := Image{PostID: postID}
-		if err := rows.Scan(&image.ID, &image.SortOrder, &image.ShortCode, &image.MimeType,
+		if err := rows.Scan(&image.ID, &image.SortOrder, &image.ItemKey, &image.ShortCode, &image.MimeType,
 			&image.FileSize, &image.TempFilePath, &image.Status, &image.ErrorMessage); err != nil {
 			return nil, errors.New("读取图片列表失败")
 		}

@@ -47,6 +47,8 @@ type createPostRequest struct {
 	Tags           []string `json:"tags"`
 	// Draft 表示这是先建立、稍后再补标题与上传的私有草稿：允许标题为空。
 	Draft bool `json:"draft"`
+	// ItemKeys 是有序的稳定条目身份清单（与 image_count 等长），用于预建 pending 行与按 key 上传。
+	ItemKeys []string `json:"item_keys"`
 }
 
 // rejectPendingDelete 在帖子进入删除流程后阻止恢复、编辑与重新发布。
@@ -172,6 +174,19 @@ func createPostHandler(deps Deps) gin.HandlerFunc {
 		case req.PublishIntent != "" && req.PublishIntent != posts.PublishIntentAuto:
 			c.JSON(http.StatusBadRequest, gin.H{"error": "发布意图只能是自动发布或仅存图"})
 			return
+		case len(req.ItemKeys) > 0 && len(req.ItemKeys) != req.ImageCount:
+			c.JSON(http.StatusBadRequest, gin.H{"error": "条目清单数量与图片数量不一致"})
+			return
+		}
+		// 条目身份必须非空且（在同一请求内）唯一，交给数据库唯一索引兜底跨请求冲突。
+		seenKeys := make(map[string]bool, len(req.ItemKeys))
+		for _, key := range req.ItemKeys {
+			trimmed := strings.TrimSpace(key)
+			if trimmed == "" || seenKeys[trimmed] {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "条目身份不能为空或重复"})
+				return
+			}
+			seenKeys[trimmed] = true
 		}
 
 		tags, tagErr := normalizeTags(req.Tags)

@@ -82,6 +82,8 @@ func uploadImageHandler(deps Deps, limiter *uploadLimiter) gin.HandlerFunc {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "序号不合法"})
 			return
 		}
+		// 稳定条目身份：新流程按 key 寻址，旧流程可缺省改按序号。
+		itemKey := strings.TrimSpace(c.Query("key"))
 
 		post, err := deps.Posts.Get(c.Request.Context(), postID)
 		if errors.Is(err, posts.ErrNotFound) {
@@ -160,6 +162,7 @@ func uploadImageHandler(deps Deps, limiter *uploadLimiter) gin.HandlerFunc {
 		previous, attachErr := deps.Posts.AttachImageWithRound(c.Request.Context(), posts.Image{
 			PostID:       postID,
 			SortOrder:    sortOrder,
+			ItemKey:      itemKey,
 			MimeType:     mimeType,
 			FileSize:     saved.FileSize,
 			TempFilePath: saved.Path,
@@ -173,6 +176,10 @@ func uploadImageHandler(deps Deps, limiter *uploadLimiter) gin.HandlerFunc {
 		case errors.Is(attachErr, posts.ErrNotFound):
 			posts.RemoveTempFile(deps.DataDir, saved.Path)
 			c.JSON(http.StatusNotFound, gin.H{"error": "帖子不存在"})
+			return
+		case errors.Is(attachErr, posts.ErrItemUnknown):
+			posts.RemoveTempFile(deps.DataDir, saved.Path)
+			c.JSON(http.StatusConflict, gin.H{"error": "条目未知或已删除，请刷新后重试"})
 			return
 		case errors.Is(attachErr, posts.ErrNotUploading):
 			posts.RemoveTempFile(deps.DataDir, saved.Path)

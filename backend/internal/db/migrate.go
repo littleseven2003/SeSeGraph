@@ -8,7 +8,7 @@ import (
 )
 
 // SchemaVersion 是当前代码期望的数据库结构版本，写入 SQLite 的 user_version。
-const SchemaVersion = 15
+const SchemaVersion = 16
 
 // schemaStatements 是首次建库所需的语句，顺序即执行顺序。
 var schemaStatements = []string{
@@ -49,6 +49,7 @@ var schemaStatements = []string{
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		post_id INTEGER NOT NULL,
 		sort_order INTEGER NOT NULL,
+		item_key TEXT NOT NULL DEFAULT '',
 		short_code TEXT NOT NULL UNIQUE,
 		storage_provider TEXT DEFAULT 'telegram',
 		remote_file_id TEXT DEFAULT '',
@@ -250,6 +251,19 @@ func Migrate(ctx context.Context, handle *sql.DB) error {
 		SET source_chat_id = COALESCE((SELECT value FROM settings WHERE key = 'telegram.channel_id'), '')
 		WHERE status = 'stored' AND source_chat_id = ''`); err != nil {
 		return errors.New("回填图片来源频道失败")
+	}
+	// 旧库升级：为每条媒体补稳定条目身份 item_key。v15 已有行按 legacy-<id> 回填，
+	// 原 id、短码、Bot 文件引用与 Telegraph 路径保持不动；之后的上传/续传按 key 寻址。
+	if err := ensureColumn(ctx, tx, "post_images", "item_key", "ALTER TABLE post_images ADD COLUMN item_key TEXT NOT NULL DEFAULT ''"); err != nil {
+		return errors.New("升级条目身份字段失败")
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE post_images SET item_key = 'legacy-' || id WHERE COALESCE(item_key, '') = ''`); err != nil {
+		return errors.New("回填条目身份失败")
+	}
+	if _, err := tx.ExecContext(ctx,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_post_images_post_key ON post_images(post_id, item_key) WHERE item_key <> ''`); err != nil {
+		return errors.New("创建条目身份索引失败")
 	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
 		return errors.New("写入数据库结构版本失败")

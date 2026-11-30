@@ -12,6 +12,7 @@ import (
 // progressImage 是进度接口中的单张图片信息，不包含远端标识。
 type progressImage struct {
 	SortOrder int    `json:"sort_order"`
+	ItemKey   string `json:"item_key"`
 	Status    string `json:"status"`
 	Error     string `json:"error,omitempty"`
 }
@@ -46,6 +47,7 @@ func progressHandler(deps Deps) gin.HandlerFunc {
 		for _, image := range images {
 			items = append(items, progressImage{
 				SortOrder: image.SortOrder,
+				ItemKey:   image.ItemKey,
 				Status:    image.Status,
 				Error:     image.ErrorMessage,
 			})

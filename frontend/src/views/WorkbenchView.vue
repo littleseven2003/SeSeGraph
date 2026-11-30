@@ -1405,6 +1405,7 @@ async function goDraft(): Promise<void> {
       cover_sort_order: coverReady ? chosenOrder : 0,
       publish_intent: '',
       draft: true,
+      item_keys: draftImages.map((item) => item.key),
       tags: draft.value.tags,
       compressed_count: compressDone.value ?? undefined,
     })
@@ -1467,6 +1468,8 @@ async function ensureTask(intent: 'auto' | 'manual', routeRound = initSeq): Prom
     image_count: tiles.value.length,
     cover_thumbnail: coverReady ? coverDataUrl.value : '',
     cover_sort_order: coverReady ? chosenOrder : 0,
+    // 稳定条目身份清单，服务端据此预建 pending 行。
+    item_keys: tiles.value.map((item) => item.id),
     // 压缩在浏览器侧一次性完成，建任务时把已处理项数一并上报。
     compressed_count: compressDone.value ?? undefined,
     // 只有新任务能选发布意图；续传沿用任务建好时的授权。
@@ -1603,7 +1606,7 @@ async function runUpload(intent: 'auto' | 'manual', routeRound = initSeq): Promi
       if (routeRound !== initSeq || postId.value !== id) return
       statuses.value = { ...statuses.value, [item.sortOrder]: 'uploading' }
       try {
-        const uploaded = await uploadImage(id, item.sortOrder, item.tile.blob, item.tile.mime, round, uploadAbort?.signal)
+        const uploaded = await uploadImage(id, item.sortOrder, item.tile.blob, item.tile.mime, round, uploadAbort?.signal, item.tile.id)
         if (routeRound !== initSeq || postId.value !== id) return
         statuses.value = { ...statuses.value, [item.sortOrder]: 'uploaded' }
         // 小图失败不影响存图与发布：服务端缺这份时抽屉会按需补。生成与回存走串行队列。
