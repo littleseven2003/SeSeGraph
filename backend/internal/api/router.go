@@ -157,6 +157,7 @@ func NewRouter(deps Deps) *gin.Engine {
 	admin.POST("/posts/:id/edit-draft/apply", applyEditDraftHandler(deps))
 	admin.POST("/posts/:id/republish", republishPostHandler(deps))
 	admin.POST("/posts/:id/restore-publish", restorePublishHandler(deps))
+	admin.PUT("/posts/:id/draft-meta", updateDraftMetaHandler(deps))
 	admin.POST("/posts/:id/commit", commitPostHandler(deps))
 	admin.POST("/posts/:id/pause", pauseTaskHandler(deps))
 	admin.POST("/posts/:id/resume", resumeTaskHandler(deps))

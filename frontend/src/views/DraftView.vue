@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router'
 import AppHeader from '../components/AppHeader.vue'
 import MetaPanel from '../components/workbench/MetaPanel.vue'
 import { ApiError } from '../api/client.ts'
-import { commitPost, createPost, fetchProgress, reorderImages, uploadImage, uploadThumb } from '../api/posts.ts'
+import { commitPost, createPost, fetchProgress, reorderImages, updateDraftMeta, uploadImage, uploadThumb } from '../api/posts.ts'
 import { splitTags, type PostMeta } from '../utils/meta.ts'
 import { makeCoverFromMedia } from '../utils/cover.ts'
 import { TOUCH_REVEAL_MS } from '../utils/gallery.ts'
@@ -231,6 +231,15 @@ async function publish(): Promise<void> {
       })
       postID = created.id
     }
+    // 草稿阶段把标题/说明/作者/画质/标签/封面完整写回服务端：预建草稿后补全的元信息不能只留在内存。
+    await updateDraftMeta(postID, {
+      title: draftState.meta.title.trim(),
+      description: draftState.meta.description,
+      author_name: draftState.meta.authorName.trim(),
+      upload_mode: draftState.meta.uploadMode,
+      tags: splitTags(draftState.meta.tags),
+      cover_sort_order: coverIndex.value + 1,
+    })
     // 先读服务端进度：既用于按 key 跳过已接收项，也提供当前 upload_round 供重排复核（避免旧轮重排）。
     const doneKeys = new Set<string>()
     let serverRound = 0

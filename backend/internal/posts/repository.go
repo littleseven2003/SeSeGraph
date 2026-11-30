@@ -537,6 +537,40 @@ func (r *Repository) ApplyEditDraft(ctx context.Context, postID int64) (ReorderR
 	return result, nil
 }
 
+// UpdateDraftMeta 在草稿（上传中）阶段写回元信息/画质/封面序号与标签，供「预建草稿后补全再提交」。
+func (r *Repository) UpdateDraftMeta(ctx context.Context, postID int64, title, description, author, uploadMode string, tags []string, coverSortOrder int) error {
+	tx, err := r.handle.BeginTx(ctx, nil)
+	if err != nil {
+		return errors.New("开启草稿更新事务失败")
+	}
+	defer func() { _ = tx.Rollback() }()
+	var status string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(status,'') FROM posts WHERE id = ?`, postID).Scan(&status); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return errors.New("读取帖子状态失败")
+	}
+	if status != StatusUploading {
+		return ErrNotUploading
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE posts SET title = ?, description = ?, author_name = ?, upload_mode = ?, cover_sort_order = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+		title, description, author, uploadMode, coverSortOrder, postID); err != nil {
+		return errors.New("更新草稿元信息失败")
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM post_tags WHERE post_id = ?`, postID); err != nil {
+		return errors.New("更新标签失败")
+	}
+	if err := attachTags(ctx, tx, postID, tags); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return errors.New("提交草稿更新失败")
+	}
+	return nil
+}
+
 // SetPublishIntent 在帖子仍处于上传中时写入发布意图，供提交入队时决定是否自动发布。
 // 草稿在详情页选择发布方式后、真正提交前调用；其它状态不覆盖，返回影响行数为 0 不视为错误。
 func (r *Repository) SetPublishIntent(ctx context.Context, postID int64, intent string) error {

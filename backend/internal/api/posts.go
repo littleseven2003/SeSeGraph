@@ -482,3 +482,52 @@ func applyEditDraftHandler(deps Deps) gin.HandlerFunc {
 		c.JSON(http.StatusOK, gin.H{"applied": true, "image_count": result.ImageCount, "upload_round": result.UploadRound})
 	}
 }
+
+// updateDraftMetaHandler 草稿阶段写回标题/说明/作者/画质/标签/封面序号（供预建草稿后补全再提交）。
+func updateDraftMetaHandler(deps Deps) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		postID, parseErr := strconv.ParseInt(c.Param("id"), 10, 64)
+		if parseErr != nil || postID <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "帖子编号不合法"})
+			return
+		}
+		var req struct {
+			Title          string   `json:"title"`
+			Description    string   `json:"description"`
+			AuthorName     string   `json:"author_name"`
+			UploadMode     string   `json:"upload_mode"`
+			Tags           []string `json:"tags"`
+			CoverSortOrder int      `json:"cover_sort_order"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求格式不正确"})
+			return
+		}
+		title := strings.TrimSpace(req.Title)
+		if title == "" || utf8.RuneCountInString(title) > maxTitleRunes {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "标题不能为空且不超过 200 字"})
+			return
+		}
+		mode := req.UploadMode
+		if mode != "photo" && mode != "document" {
+			mode = "photo"
+		}
+		tags, tagErr := normalizeTags(req.Tags)
+		if tagErr != "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": tagErr})
+			return
+		}
+		if err := deps.Posts.UpdateDraftMeta(c.Request.Context(), postID, title, req.Description, strings.TrimSpace(req.AuthorName), mode, tags, req.CoverSortOrder); err != nil {
+			switch {
+			case errors.Is(err, posts.ErrNotFound):
+				c.JSON(http.StatusNotFound, gin.H{"error": "帖子不存在"})
+			case errors.Is(err, posts.ErrNotUploading):
+				c.JSON(http.StatusConflict, gin.H{"error": "当前状态不允许修改草稿"})
+			default:
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "更新草稿失败"})
+			}
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	}
+}

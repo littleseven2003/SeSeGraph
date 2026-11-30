@@ -176,6 +176,23 @@ export async function restorePublishPost(postId: number): Promise<void> {
   await adminRequest(`/api/posts/${postId}/restore-publish`, { method: 'POST' })
 }
 
+
+// updateDraftMeta 草稿阶段写回标题/说明/作者/画质/标签/封面序号（预建草稿后补全再提交）。
+export async function updateDraftMeta(postId: number, payload: {
+  title: string
+  description: string
+  author_name: string
+  upload_mode: string
+  tags: string[]
+  cover_sort_order: number
+}): Promise<void> {
+  await adminRequest(`/api/posts/${postId}/draft-meta`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
 // changeCover 更换封面：序号必填，缩略图可选（已发布帖先改远端再回写本地）。
 export async function changeCover(postId: number, sortOrder: number, thumbnail?: string): Promise<void> {
   const body: { sort_order: number; cover_thumbnail?: string } = { sort_order: sortOrder }

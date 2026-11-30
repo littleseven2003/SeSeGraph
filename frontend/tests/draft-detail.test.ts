@@ -69,3 +69,10 @@ test('photo 尺寸限制只作用于 photo 模式，压缩失败不放行超限�
   assert.ok(dv.includes("mode !== 'photo'"), 'document 模式不做 photo 尺寸校验')
   assert.ok(dv.includes("dimensionProblem !== '' || compressFallback"), '尺寸超限压缩失败必须拦截')
 })
+
+test('草稿提交完整写回元信息（预建草稿后补全不丢失）', () => {
+  const dv = read('views/DraftView.vue')
+  assert.ok(dv.includes('await updateDraftMeta(postID, {'), '提交前写回标题/画质/封面')
+  const api = read('api/posts.ts')
+  assert.ok(api.includes('/draft-meta') && api.includes('export async function updateDraftMeta('), '草稿元信息写回接口')
+})
