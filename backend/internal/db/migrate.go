@@ -317,12 +317,14 @@ func Migrate(ctx context.Context, handle *sql.DB) error {
 	if err := ensureColumn(ctx, tx, "posts", "draft_version", "ALTER TABLE posts ADD COLUMN draft_version INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return errors.New("升级草稿版本字段失败")
 	}
-	// 只在「低于 v20 的旧库」首次升级时把已存图回填为版本 0 成员；v20+ 已迁移库重复启动
-	// 不得改回公开成员关系（否则会把暂存未应用的 pending 图重新加回公开版本）。
+	// 只在「低于 v20 的旧库」首次升级时回填版本 0 成员；v20+ 已迁移库重复启动不得改回公开成员
+	//（否则会把暂存未应用的 pending 图重新加回公开版本）。
+	// 回填范围含 stored 与 uploaded：v15 旧库里「已上传待同步」的图升级后由 Worker 存成 stored，
+	// 若首次迁移不建成员关系，会出现存图成功但图集显示 0 张。
 	if current < 20 {
 		if _, err := tx.ExecContext(ctx,
 			`INSERT OR IGNORE INTO post_version_images (post_id, version, image_id, sort_order)
-			 SELECT post_id, 0, id, sort_order FROM post_images WHERE status = ?`, "stored"); err != nil {
+			 SELECT post_id, 0, id, sort_order FROM post_images WHERE status IN (?, ?)`, "stored", "uploaded"); err != nil {
 			return errors.New("回填媒体版本成员失败")
 		}
 	}
