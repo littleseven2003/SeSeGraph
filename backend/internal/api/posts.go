@@ -438,3 +438,30 @@ func deleteEditDraftHandler(deps Deps) gin.HandlerFunc {
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	}
 }
+
+// applyEditDraftHandler 把待提交版本应用到仅存图（未发布）图集；已发布走发布修改。
+func applyEditDraftHandler(deps Deps) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		postID, parseErr := strconv.ParseInt(c.Param("id"), 10, 64)
+		if parseErr != nil || postID <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "帖子编号不合法"})
+			return
+		}
+		applied, err := deps.Posts.ApplyEditDraft(c.Request.Context(), postID)
+		switch {
+		case errors.Is(err, posts.ErrEditPublished):
+			c.JSON(http.StatusConflict, gin.H{"error": "已发布图集请使用发布修改"})
+			return
+		case errors.Is(err, posts.ErrEditMediaChange):
+			c.JSON(http.StatusConflict, gin.H{"error": "仅存图版本暂只支持修改元信息与封面"})
+			return
+		case errors.Is(err, posts.ErrNotFound):
+			c.JSON(http.StatusNotFound, gin.H{"error": "没有待提交版本"})
+			return
+		case err != nil:
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "应用待提交版本失败"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"applied": applied})
+	}
+}

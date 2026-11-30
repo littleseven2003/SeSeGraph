@@ -65,6 +65,10 @@ var (
 	ErrTaskRunning = errors.New("任务正在进行中")
 	// ErrItemUnknown 表示上传带的 item_key 不在该帖已声明的条目里（未知、已删或跨帖）。
 	ErrItemUnknown = errors.New("条目未知或已删除")
+	// ErrEditPublished 表示已发布图集需走发布修改流程，不能直接应用待提交版本。
+	ErrEditPublished = errors.New("已发布图集需走发布修改")
+	// ErrEditMediaChange 表示仅存图版本暂只支持改元信息/封面，媒体增删走发布修改。
+	ErrEditMediaChange = errors.New("仅存图版本暂只支持修改元信息与封面")
 )
 
 // Post 是帖子元数据。
@@ -392,6 +396,67 @@ func (r *Repository) DeleteEditDraft(ctx context.Context, postID int64) error {
 		return errors.New("删除待提交版本失败")
 	}
 	return nil
+}
+
+// ApplyEditDraft 把待提交版本的元信息与封面应用到「尚未发布」的图集并清空草稿。
+// 已发布图集需走发布修改流程（后续切片）；媒体增删暂不支持，要求条目清单与当前一致。
+func (r *Repository) ApplyEditDraft(ctx context.Context, postID int64) (bool, error) {
+	var publishState string
+	var isPublic int
+	err := r.handle.QueryRowContext(ctx,
+		`SELECT COALESCE(publish_state, 'idle'), COALESCE(is_public, 0) FROM posts WHERE id = ?`, postID).
+		Scan(&publishState, &isPublic)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	if err != nil {
+		return false, errors.New("读取帖子状态失败")
+	}
+	if isPublic == 1 || publishState == PublishPublished {
+		return false, ErrEditPublished
+	}
+	draft, found, err := r.GetEditDraft(ctx, postID)
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		return false, ErrNotFound
+	}
+	// 校验条目清单与当前媒体一致（本片仅支持元信息/封面）。
+	rows, err := r.handle.QueryContext(ctx, `SELECT item_key FROM post_images WHERE post_id = ? ORDER BY sort_order`, postID)
+	if err != nil {
+		return false, errors.New("读取条目清单失败")
+	}
+	current := []string{}
+	for rows.Next() {
+		var key string
+		if scanErr := rows.Scan(&key); scanErr != nil {
+			rows.Close()
+			return false, errors.New("读取条目清单失败")
+		}
+		current = append(current, key)
+	}
+	rows.Close()
+	if len(current) != len(draft.Keys) {
+		return false, ErrEditMediaChange
+	}
+	for i := range current {
+		if current[i] != draft.Keys[i] {
+			return false, ErrEditMediaChange
+		}
+	}
+	tags := draft.Tags
+	if err := r.UpdateMetadataAndTags(ctx, postID, publishState, draft.Title, draft.Description, draft.AuthorName, &tags); err != nil {
+		return false, err
+	}
+	if _, err := r.handle.ExecContext(ctx,
+		`UPDATE posts SET cover_sort_order = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, draft.CoverSortOrder, postID); err != nil {
+		return false, errors.New("更新封面失败")
+	}
+	if err := r.DeleteEditDraft(ctx, postID); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // SetPublishIntent 在帖子仍处于上传中时写入发布意图，供提交入队时决定是否自动发布。
