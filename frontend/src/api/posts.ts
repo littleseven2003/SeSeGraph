@@ -164,6 +164,12 @@ export async function reorderImages(postId: number, keys: string[], coverSortOrd
   return (await response.json()) as ReorderResult
 }
 
+
+// republishPost 触发「发布修改」：把当前版本重新同步到 Telegraph（保留首页链接，逐页更新）。
+export async function republishPost(postId: number): Promise<void> {
+  await adminRequest(`/api/posts/${postId}/republish`, { method: 'POST' })
+}
+
 // changeCover 更换封面：序号必填，缩略图可选（已发布帖先改远端再回写本地）。
 export async function changeCover(postId: number, sortOrder: number, thumbnail?: string): Promise<void> {
   const body: { sort_order: number; cover_thumbnail?: string } = { sort_order: sortOrder }

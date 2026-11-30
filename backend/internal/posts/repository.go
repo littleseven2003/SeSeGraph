@@ -1107,6 +1107,19 @@ func (r *Repository) PublishStatus(ctx context.Context, postID int64) (string, [
 	return state, parsed, public == 1, nil
 }
 
+// SavePublishURLs 覆写公开页面 URL 列表（发布修改后用于重置分享/撤回目标）。
+func (r *Repository) SavePublishURLs(ctx context.Context, postID int64, urls []string) error {
+	encoded, err := json.Marshal(urls)
+	if err != nil {
+		return errors.New("编码发布地址失败")
+	}
+	if _, err := r.handle.ExecContext(ctx,
+		`UPDATE posts SET telegraph_urls = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, string(encoded), postID); err != nil {
+		return errors.New("保存发布地址失败")
+	}
+	return nil
+}
+
 // SavePublishPaths 增量保存已创建的页面路径，进程中断后重试可复用。
 func (r *Repository) SavePublishPaths(ctx context.Context, postID int64, paths []string) error {
 	encoded, err := json.Marshal(paths)

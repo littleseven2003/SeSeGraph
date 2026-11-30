@@ -52,3 +52,8 @@ test('草稿编辑提交前按有序 key 清单重排并取新轮次', () => {
   const api = read('api/posts.ts')
   assert.ok(api.includes('export async function reorderImages(') && api.includes('/images/reorder'), '重排接口')
 })
+
+test('发布修改接口存在（保留首页链接逐页更新）', () => {
+  const api = read('api/posts.ts')
+  assert.ok(api.includes('export async function republishPost(') && api.includes('/republish'), '发布修改接口')
+})

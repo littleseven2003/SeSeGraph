@@ -231,3 +231,101 @@ func (e *Editor) Update(ctx context.Context, postID int64, meta Metadata) error 
 
 	return e.repo.UpdateMetadataAndTags(ctx, postID, info.State, meta.Title, meta.Description, meta.AuthorName, meta.Tags)
 }
+
+// Republish 把当前版本重新同步到 Telegraph：保留首页路径，逐页编辑现有页面，
+// 分页增长补建新页、缩减把多余旧页改成「图集已更新」并链接首页；短码随媒体身份保留。
+func (e *Editor) Republish(ctx context.Context, postID int64) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	pending, pendingErr := e.repo.PendingDelete(ctx, postID)
+	if pendingErr != nil {
+		return pendingErr
+	}
+	if pending {
+		return posts.ErrPendingDelete
+	}
+	info, err := e.repo.PublishInfo(ctx, postID)
+	if err != nil {
+		return err
+	}
+	if info.State != posts.PublishPublished || len(info.Paths) == 0 {
+		return ErrPublishInProgress
+	}
+	if !config.PublicURLIsHTTPS(e.publicURL) {
+		return ErrPublicURLInvalid
+	}
+	pageAPI, err := e.pages(ctx)
+	if err != nil {
+		return err
+	}
+	pages, err := telegraph.Paginate(buildBody(e.publicURL, info.Description, orderForPublish(info.Images, info.CoverSortOrder)))
+	if err != nil {
+		return err
+	}
+	if len(pages) == 0 {
+		return errors.New("没有可发布的存图记录")
+	}
+
+	// 先确定每个新页面路径：能复用的沿用旧路径（含首页），不足的补建。
+	newPaths := make([]string, 0, len(pages))
+	for index := range pages {
+		if index < len(info.Paths) && strings.TrimSpace(info.Paths[index]) != "" {
+			newPaths = append(newPaths, strings.TrimPrefix(info.Paths[index], "/"))
+			continue
+		}
+		created, createErr := pageAPI.CreatePage(ctx, telegraph.PageRequest{
+			Title:      pageTitle(info.Title, pages[index]),
+			AuthorName: info.AuthorName,
+			Content:    pages[index].Body,
+		})
+		if createErr != nil {
+			return createErr
+		}
+		newPaths = append(newPaths, strings.TrimPrefix(created.Path, "/"))
+		if err := e.repo.SavePublishPaths(ctx, postID, newPaths); err != nil {
+			return err
+		}
+	}
+	urls := pageURLs(newPaths)
+	// 逐页编辑现有/新建页面，补齐互链。
+	for index, page := range pages {
+		prevURL, nextURL := "", ""
+		if index > 0 {
+			prevURL = urls[index-1]
+		}
+		if index < len(urls)-1 {
+			nextURL = urls[index+1]
+		}
+		content := append([]telegraph.Node{}, page.Body...)
+		if len(pages) > 1 {
+			content = append(content, telegraph.NavNodes(prevURL, nextURL, page.Index, page.Total)...)
+		}
+		if _, err := pageAPI.EditPage(ctx, newPaths[index], telegraph.PageRequest{
+			Title:      pageTitle(info.Title, page),
+			AuthorName: info.AuthorName,
+			Content:    content,
+		}); err != nil {
+			return err
+		}
+	}
+	// 分页缩减：多余旧页改成「图集已更新」并保留首页链接。
+	homeURL := ""
+	if len(urls) > 0 {
+		homeURL = urls[0]
+	}
+	for index := len(pages); index < len(info.Paths); index++ {
+		_, _ = pageAPI.EditPage(ctx, info.Paths[index], telegraph.PageRequest{
+			Title:      "图集已更新",
+			AuthorName: info.AuthorName,
+			Content:    []telegraph.Node{telegraph.Paragraph("图集已更新，请访问首页查看最新内容：" + homeURL)},
+		})
+	}
+	if err := e.repo.SavePublishPaths(ctx, postID, newPaths); err != nil {
+		return err
+	}
+	if err := e.repo.SavePublishURLs(ctx, postID, urls); err != nil {
+		return err
+	}
+	return nil
+}
