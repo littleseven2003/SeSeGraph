@@ -640,11 +640,11 @@ func (r *Repository) ApplyEditDraft(ctx context.Context, postID int64) (ReorderR
 	}
 	// 快照上一版元信息与版本：供「恢复上一版」切回旧版本时重编辑 Telegraph 页面。
 	// image_count 也一并记下：追加/删图后恢复必须把公开版张数改回去，否则列表与进度分母会错。
-	var prevTitle, prevDesc, prevAuthor string
+	var prevTitle, prevDesc, prevAuthor, prevCoverThumb string
 	var prevCover, prevVersion, prevCount int
 	if err := tx.QueryRowContext(ctx,
-		`SELECT title, description, author_name, COALESCE(cover_sort_order, 0), COALESCE(public_version, 0), COALESCE(image_count, 0) FROM posts WHERE id = ?`, postID).
-		Scan(&prevTitle, &prevDesc, &prevAuthor, &prevCover, &prevVersion, &prevCount); err != nil {
+		`SELECT title, description, author_name, COALESCE(cover_sort_order, 0), COALESCE(public_version, 0), COALESCE(image_count, 0), COALESCE(cover_thumb_path, '') FROM posts WHERE id = ?`, postID).
+		Scan(&prevTitle, &prevDesc, &prevAuthor, &prevCover, &prevVersion, &prevCount, &prevCoverThumb); err != nil {
 		return result, errors.New("读取上一版元信息失败")
 	}
 	prevTags := []string{}
@@ -665,6 +665,7 @@ func (r *Repository) ApplyEditDraft(ctx context.Context, postID int64) (ReorderR
 	prevMeta, _ := json.Marshal(map[string]any{
 		"title": prevTitle, "description": prevDesc, "author_name": prevAuthor,
 		"cover_sort_order": prevCover, "tags": prevTags, "image_count": prevCount,
+		"cover_thumb_path": prevCoverThumb,
 	})
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE posts SET title = ?, description = ?, author_name = ?, image_count = ?, cover_sort_order = ?,
@@ -1478,16 +1479,19 @@ func (r *Repository) RestorePublishVersion(ctx context.Context, postID int64) (b
 		CoverSortOrder int      `json:"cover_sort_order"`
 		Tags           []string `json:"tags"`
 		ImageCount     int      `json:"image_count"`
+		CoverThumbPath string   `json:"cover_thumb_path"`
 	}
 	_ = json.Unmarshal([]byte(metaJSON), &meta)
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE posts SET public_version = ?, title = ?, description = ?, author_name = ?, cover_sort_order = ?,
 			image_count = CASE WHEN ? > 0 THEN ? ELSE image_count END,
+			cover_thumb_path = CASE WHEN ? <> '' THEN ? ELSE cover_thumb_path END,
 			telegraph_paths = CASE WHEN ? <> '' THEN ? ELSE telegraph_paths END,
 			telegraph_urls = CASE WHEN ? <> '' THEN ? ELSE telegraph_urls END,
 			updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
 		snapVer, meta.Title, meta.Description, meta.AuthorName, meta.CoverSortOrder,
 		meta.ImageCount, meta.ImageCount,
+		meta.CoverThumbPath, meta.CoverThumbPath,
 		snapPaths, snapPaths, snapUrls, snapUrls, postID); err != nil {
 		return false, errors.New("切回上一版失败")
 	}

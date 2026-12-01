@@ -317,3 +317,39 @@ test('编辑原图集时主按钮保存修改，提交走统一编辑链路', ()
   const publish = source.slice(publishStart, source.indexOf('async function runUpload'))
   assert.ok(publish.includes('await submitEdit()'), '编辑原图集交给 submitEdit')
 })
+
+test('续传重选按唯一条目计数，取消会结束等待并释放导入锁', () => {
+  const queue = source.slice(source.indexOf('function queueLocalThumb'), source.indexOf('// localCompress 只在提交阶段'))
+  assert.ok(queue.includes('!importIds.has(tile.id)'), '重排重复调用不能重复计入 X/N')
+  const cancel = source.slice(source.indexOf('function cancelImport'), source.indexOf('// runThumbGate'))
+  assert.ok(cancel.includes('const waiting = importWait'), '先取出等待函数')
+  assert.ok(cancel.includes('waiting?.()'), '取消后必须结束导入等待')
+  const gate = source.slice(source.indexOf('async function runThumbGate'), source.indexOf('// retryImportFailures'))
+  assert.ok(gate.includes('if (seq !== importSeq) return'), '取消后旧批次不再收尾')
+  const zip = source.slice(source.indexOf('async function onZip'), source.indexOf('async function onImages'))
+  assert.ok(zip.includes('file.name === tile.name && file.size === (tile.sourceSize ?? tile.size)'), 'ZIP 重选按名称与体积复用 key')
+})
+
+test('编辑加载保留版本顺序，不按物理序号重排', () => {
+  const load = source.slice(source.indexOf('async function loadEditRoute'), source.indexOf('// refreshEditState'))
+  assert.equal(load.includes('.sort((left, right) => left.sort_order - right.sort_order)'), false, '不能按物理 sort_order 重排')
+  assert.ok(load.includes('keys = edit.keys.filter') && load.includes('keys = detail.images'), '待提交版本与当前版本都按接口顺序')
+})
+
+test('编辑提交复用压缩校验，封面按条目身份判断', () => {
+  const submit = source.slice(source.indexOf('async function submitEdit'), source.indexOf('function leaveEdit'))
+  const compress = submit.indexOf('const compression = await compressForSubmit(')
+  const save = submit.indexOf('await saveEditDraft(')
+  assert.ok(compress > 0 && save > compress, '先压缩校验再保存待提交版本')
+  assert.ok(submit.includes('freezeSubmitStrategy(mode.value, autoCompress.value)'), '复用冻结策略')
+  assert.ok(submit.includes('editInitial.value.coverId !== coverId.value'), '封面按 item_key/卡片身份比较')
+  assert.equal(submit.includes('detail.cover_sort_order !== coverOrder'), false, '不再只比位置')
+})
+
+test('运行态拦截 SPA 路由离开，背景加 inert', () => {
+  assert.ok(source.includes('onBeforeRouteLeave('), '补路由离开门禁')
+  const guard = source.slice(source.indexOf('onBeforeRouteLeave('), source.indexOf('onBeforeUnmount('))
+  assert.ok(guard.includes("submitState.value === 'working'") && guard.includes('return false'), '压缩/上传中禁止离开')
+  assert.ok(source.includes('<AppHeader :inert="dialogBlocking" />'), '顶栏在弹窗期间不可交互')
+  assert.ok(source.includes('<div :inert="dialogBlocking">'), '页面主体在弹窗期间不可交互')
+})

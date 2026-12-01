@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { onBeforeRouteLeave, useRoute } from 'vue-router'
 import AppHeader from '../components/AppHeader.vue'
 import BackToTop from '../components/BackToTop.vue'
 import DropZone from '../components/workbench/DropZone.vue'
@@ -231,6 +231,11 @@ const submitPercent = computed(() => {
   const sum = stages.value.reduce((total, item) => total + item.ratio, 0)
   return Math.max(2, Math.min(100, Math.round((sum / stages.value.length) * 100)))
 })
+
+// dialogBlocking 表示遮罩弹窗正在接管交互：页面主体与顶栏加 inert，焦点与点击都进不来。
+const dialogBlocking = computed(
+  () => importOpen.value || (submitOpen.value && submitState.value === 'working'),
+)
 
 const submitCanPause = computed(
   () => postId.value > 0 && (phase.value === 'uploading' || serverProgress.value?.status === 'uploading'),
@@ -900,8 +905,8 @@ const localThumbs = new LocalThumbScheduler(thumbQueue, {
 function queueLocalThumb(tile: WorkbenchTile): void {
   if (tile.thumbUrl !== '' || tile.thumbBlob !== undefined) return
   if (tile.thumbFailed === true) return
-  // 导入闸门开着时按「已排队项数」推进 X/N；重试时会再次计数。
-  if (importOpen.value && importPhase.value === 'thumbs') {
+  // 导入闸门开着时按「唯一条目」推进 X/N：重排会再次调用这里，同一 ID 不能重复计数。
+  if (importOpen.value && importPhase.value === 'thumbs' && !importIds.has(tile.id)) {
     importIds.add(tile.id)
     importTotal.value += 1
   }
@@ -1112,7 +1117,10 @@ function cancelImport(): void {
     window.clearTimeout(importTimer)
     importTimer = undefined
   }
+  // 结束等待：正在 await 的导入函数要能继续走到 finally，否则导入锁（working）永不释放。
+  const waiting = importWait
   importWait = null
+  waiting?.()
   importOpen.value = false
   const current = tiles.value
   tiles.value = importPrevTiles
@@ -1251,6 +1259,15 @@ async function onZip(file: File): Promise<void> {
     const problems: string[] = []
     const next = await prepareTiles(entries, problems)
     if (seq !== importSeq) return
+    // 续传重选压缩包：按名称与原始体积复用快照里的条目身份，刷新后不会换新 key。
+    if (snapshot.value !== null) {
+      for (const tile of next) {
+        const matched = snapshot.value.files.find(
+          (file) => file.name === tile.name && file.size === (tile.sourceSize ?? tile.size),
+        )
+        if (matched !== undefined && matched.itemKey !== undefined && matched.itemKey !== '') tile.id = matched.itemKey
+      }
+    }
     importProblems.value = problems
     metaText.value = result.metaText
     metaSource.value = result.metaText === '' ? '' : result.metaName
@@ -2056,9 +2073,9 @@ async function loadEditRoute(target: number, seq: number): Promise<void> {
     if (edit !== null && edit.keys.length > 0) {
       keys = edit.keys.filter((key) => key.trim() !== '')
     } else {
+      // detail.images 已按版本成员表顺序返回（对外的展示顺序）；不能再按物理 sort_order 排，
+      // 否则已发布图集换序后重新打开会退回旧顺序。
       keys = detail.images
-        .slice()
-        .sort((left, right) => left.sort_order - right.sort_order)
         .map((image) => image.item_key ?? '')
         .filter((key) => key !== '')
     }
@@ -2226,6 +2243,19 @@ async function submitEdit(): Promise<void> {
   try {
     const keys = tiles.value.map((tile) => tile.id)
     const coverOrder = Math.max(1, tiles.value.findIndex((tile) => tile.id === coverId.value) + 1)
+    // 编辑提交同样走工作台的压缩与 photo 尺寸校验：新增媒体不能把超限原件直接传给 Telegram。
+    const frozen = freezeSubmitStrategy(mode.value, autoCompress.value)
+    const compression = await compressForSubmit(frozen.mode, frozen.autoCompress)
+    if (routeRound !== initSeq) return
+    if (compression.problem !== '') {
+      submitState.value = 'failed'
+      submitNote.value = compression.problem
+      pushError(compression.problem)
+      return
+    }
+    if (compression.summary !== '') message.value = compression.summary
+    compressDone.value = tiles.value.length
+    submitPhase.value = 'uploading'
     if (detail.status === 'uploading') {
       const before = await fetchProgress(detail.id)
       if (routeRound !== initSeq) return
@@ -2286,7 +2316,8 @@ async function submitEdit(): Promise<void> {
       if (routeRound !== initSeq) return
       await applyEditDraft(detail.id)
       if (routeRound !== initSeq) return
-      const coverChanged = detail.cover_sort_order !== coverOrder
+      // 封面按条目身份比较：删掉旧封面后新首图仍在第 1 位时，位置没变但缩略图必须换。
+      const coverChanged = editInitial.value === null ? false : editInitial.value.coverId !== coverId.value
       if (coverChanged) {
         try {
           await syncServerOrders(detail.id)
@@ -2351,6 +2382,15 @@ const submitText = computed(() => {
   return primaryLabel.value
 })
 
+// 提交进行中禁止 SPA 路由离开：浏览器后退、顶栏入口与页内链接都走这里。
+onBeforeRouteLeave(() => {
+  if (submitOpen.value && submitState.value === 'working') {
+    message.value = '任务进行中，请等待入队完成，或先在弹窗内暂停；现在离开会丢失本轮上传进度'
+    return false
+  }
+  return true
+})
+
 onBeforeUnmount(() => {
   importSeq += 1
   if (importTimer !== undefined) window.clearTimeout(importTimer)
@@ -2367,9 +2407,10 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="min-h-full">
-    <AppHeader />
+    <AppHeader :inert="dialogBlocking" />
 
     <main class="mx-auto w-full max-w-[1120px] px-5 pb-24 pt-6 lg:pb-6">
+      <div :inert="dialogBlocking">
       <p v-if="message" class="mb-4 rounded-2xl bg-surface px-3.5 py-2.5 text-sm text-muted shadow-[0_1px_0_0_rgba(27,26,23,0.05)]" role="status">
         {{ message }}
       </p>
@@ -2656,6 +2697,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </template>
+      </div>
 
       <ThumbProgressDialog
         :open="importOpen"

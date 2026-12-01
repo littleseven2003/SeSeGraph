@@ -318,6 +318,16 @@ const lightboxImage = computed(() =>
 )
 const lightboxIsVideo = computed(() => (lightboxImage.value?.mime_type ?? '').startsWith('video/'))
 
+// editable 覆盖所有可进入工作台修改的状态：草稿、排队/同步中、已暂停、已完成的私有或已发布图集。
+const editable = computed(
+  () =>
+    detail.value !== null &&
+    !detail.value.pending_delete &&
+    ['uploading', 'queued', 'publishing', 'completed'].includes(detail.value.status),
+)
+// canRestore 只在确实有可恢复快照的状态下展示「恢复上一版」：正常发布态不出现该入口。
+const canRestore = ref(false)
+
 const confirmDelete = ref(false)
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
@@ -449,6 +459,7 @@ async function load(): Promise<void> {
       authorName: detailResult.author_name,
       tagsText: detailResult.tags.join('，'),
     }
+    canRestore.value = (detailResult.publish_error ?? '').trim() !== ''
     syncPolling()
   } catch (cause) {
     if (!batchCurrent(batch)) return
@@ -563,7 +574,13 @@ async function setCover(sortOrder: number): Promise<void> {
 // continuePublish 发布修改：把当前版本重新同步到 Telegraph，保留原首页链接，幂等复用已建路径。
 async function continuePublish(): Promise<void> {
   await run('publish', async () => {
-    await republishPost(postId.value)
+    try {
+      await republishPost(postId.value)
+    } catch (error) {
+      // 发布修改失败后服务端保留上一版快照，此时才提供「恢复上一版」。
+      canRestore.value = true
+      throw error
+    }
     notice.value = '已发布修改'
     await load()
   })
@@ -704,13 +721,21 @@ onBeforeUnmount(() => {
       <div v-else-if="detail !== null" class="mt-5 grid gap-5 lg:grid-cols-[minmax(0,1fr)_312px]">
         <section class="min-w-0">
           <div v-if="detail !== null && detail.publish_state === 'published'" class="mb-3 flex flex-wrap items-center gap-2 rounded-xl bg-canvas px-3 py-2">
-            <span class="text-xs text-muted">已发布：修改通过「继续更新」同步到 Telegraph（保留原首页链接），失败可「恢复上一版」</span>
-            <router-link :to="{ name: 'post-workbench', params: { id: postId } }" class="inline-flex h-9 items-center rounded-lg bg-brand px-3 text-xs font-medium text-brand-ink transition hover:bg-brand-strong">修改图集</router-link>
-            <button type="button" class="inline-flex h-9 items-center rounded-lg border border-line px-3 text-xs font-medium text-muted transition hover:bg-canvas hover:text-ink disabled:opacity-60" :disabled="busy !== ''" @click="continuePublish">继续更新</button>
-            <button type="button" class="inline-flex h-9 items-center rounded-lg border border-line px-3 text-xs font-medium text-muted transition hover:bg-canvas hover:text-ink disabled:opacity-60" :disabled="busy !== ''" @click="restorePrevPublish">恢复上一版</button>
+            <span class="text-xs text-muted">
+              <template v-if="canRestore">发布修改失败：可重试同步，或恢复上一版。</template>
+              <template v-else>已发布：需要改动请进入「修改图集」，保存后自动同步并保留原首页链接。</template>
+            </span>
+            <router-link v-if="editable" :to="{ name: 'post-workbench', params: { id: postId } }" class="inline-flex h-9 items-center rounded-lg bg-brand px-3 text-xs font-medium text-brand-ink transition hover:bg-brand-strong">修改图集</router-link>
+            <button v-if="canRestore" type="button" class="inline-flex h-9 items-center rounded-lg border border-line px-3 text-xs font-medium text-muted transition hover:bg-canvas hover:text-ink disabled:opacity-60" :disabled="busy !== ''" @click="continuePublish">继续更新</button>
+            <button v-if="canRestore" type="button" class="inline-flex h-9 items-center rounded-lg border border-line px-3 text-xs font-medium text-muted transition hover:bg-canvas hover:text-ink disabled:opacity-60" :disabled="busy !== ''" @click="restorePrevPublish">恢复上一版</button>
           </div>
-          <div v-if="detail !== null && detail.status === 'uploading'" class="mb-3 flex flex-wrap items-center gap-2 rounded-xl bg-canvas px-3 py-2">
-            <span class="text-xs text-muted">草稿：可增删排序并保存，刷新或关页后仍可恢复。</span>
+          <div v-else-if="editable && detail !== null" class="mb-3 flex flex-wrap items-center gap-2 rounded-xl bg-canvas px-3 py-2">
+            <span class="text-xs text-muted">
+              <template v-if="progress?.control_state === 'paused'">任务已暂停：进入「修改图集」增删排序后保存，继续上传只补未完成的项。</template>
+              <template v-else-if="detail.status === 'uploading'">草稿：可增删排序并保存，刷新或关页后仍可恢复。</template>
+              <template v-else-if="detail.status === 'completed'">已完成（仅存图）：可修改后保存，图集保持私有。</template>
+              <template v-else>任务处理中：进入「修改图集」前会先暂停并等待交还。</template>
+            </span>
             <router-link :to="{ name: 'post-workbench', params: { id: postId } }" class="inline-flex h-9 items-center rounded-lg bg-brand px-3 text-xs font-medium text-brand-ink transition hover:bg-brand-strong">修改图集</router-link>
           </div>
           <div v-if="showProgress" id="progress" class="mb-4 rounded-2xl bg-surface p-4 shadow-[0_1px_0_0_rgba(27,26,23,0.05)]">

@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  createId,
   freezeSubmitStrategy,
   submitBlocked,
   appendSelection,
@@ -170,4 +171,15 @@ test('冻结策略不受后续切换影响', () => {
   mode = 'document'
   autoCompress = false
   assert.deepEqual(frozen, { mode: 'photo', autoCompress: true })
+})
+
+test('新建媒体使用跨会话唯一键，不再用会话内 img-1 顺序号', () => {
+  const keys = new Set<string>()
+  for (let index = 0; index < 50; index += 1) {
+    const key = createId()
+    assert.ok(key.startsWith('img-'), '保留 img- 前缀')
+    assert.notEqual(key, `img-${index + 1}`, '不能退回顺序号')
+    assert.equal(keys.has(key), false, '键必须唯一')
+    keys.add(key)
+  }
 })

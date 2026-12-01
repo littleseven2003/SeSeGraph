@@ -894,7 +894,7 @@ func TestApplyEditDraftAppendsWithoutRetransmitting(t *testing.T) {
 		}
 	}
 	exec(`UPDATE post_images SET status = ?, remote_file_id = 'f', file_size = 100 WHERE post_id = ?`, ImageStatusStored, id)
-	exec(`UPDATE posts SET is_public = 1, status = ?, telegraph_paths = '["/a"]', telegraph_urls = '["https://t/a"]' WHERE id = ?`, StatusCompleted, id)
+	exec(`UPDATE posts SET is_public = 1, status = ?, cover_thumb_path = 'thumbs/media/1/old.webp', telegraph_paths = '["/a"]', telegraph_urls = '["https://t/a"]' WHERE id = ?`, StatusCompleted, id)
 
 	// 记录旧图身份，追加后必须原样保留（未被重传覆盖）。
 	before := map[string]struct {
@@ -954,6 +954,8 @@ func TestApplyEditDraftAppendsWithoutRetransmitting(t *testing.T) {
 	if urls != `["https://t/a"]` {
 		t.Fatalf("追加不应改动原分享链接，实得 %s", urls)
 	}
+	// 换封面后恢复上一版：封面缩略图也要回到上一版，不能继续显示已删旧封面。
+	exec(`UPDATE posts SET cover_thumb_path = 'thumbs/media/1/new.webp' WHERE id = ?`, id)
 	for key, old := range before {
 		var size int64
 		var remote string
@@ -973,5 +975,12 @@ func TestApplyEditDraftAppendsWithoutRetransmitting(t *testing.T) {
 	}
 	if count != 2 {
 		t.Fatalf("恢复后公开版张数 = %d，期望回到 2", count)
+	}
+	var coverThumb string
+	if err := repo.handle.QueryRowContext(ctx, `SELECT COALESCE(cover_thumb_path,'') FROM posts WHERE id = ?`, id).Scan(&coverThumb); err != nil {
+		t.Fatalf("恢复后读取封面失败: %v", err)
+	}
+	if coverThumb != "thumbs/media/1/old.webp" {
+		t.Fatalf("恢复后封面缩略图 = %q，期望回到上一版", coverThumb)
 	}
 }

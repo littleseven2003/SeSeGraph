@@ -129,9 +129,17 @@ test('Post 只留一个「修改图集」入口，跳到同标签页工作台', 
   assert.ok(router.includes("path: '/posts/:id(\\\\d+)/workbench'"), '路由为 /posts/:id/workbench')
   assert.equal(view.includes('startEditBundle'), false, '详情页不再内嵌逐图编辑器')
   assert.equal(view.includes('编辑图集'), false, '旧按钮文案已移除')
-  assert.equal((view.match(/修改图集/g) ?? []).length, 2, '已发布与草稿各一个「修改图集」入口')
+  assert.equal((view.match(/>修改图集<\/router-link>/g) ?? []).length, 2, '已发布与可编辑状态各一个「修改图集」入口')
   assert.ok(view.includes("name: 'post-workbench', params: { id: postId }"), '入口带图集编号')
   assert.ok(view.includes('restorePrevPublish'), '恢复上一版仍在详情页')
+})
+
+test('暂停任务与已完成私有图集也显示修改入口，恢复仅在失败态出现', () => {
+  const view = source('views/PostDetailView.vue')
+  assert.ok(view.includes("['uploading', 'queued', 'publishing', 'completed'].includes(detail.value.status)"), '可编辑状态覆盖草稿、排队、同步中、已完成')
+  assert.ok(view.includes('v-if="canRestore"') && view.includes('恢复上一版'), '恢复入口按失败态出现')
+  assert.ok(view.includes('v-else-if="editable && detail !== null"'), '未发布但有任务时也显示修改入口')
+  assert.ok(view.includes('已完成（仅存图）'), '已完成私有图集有说明')
 })
 
 test('工作台承担原图集编辑：读图集与待提交版本，按 key 还原顺序与封面', () => {

@@ -48,10 +48,15 @@ export interface WorkbenchImage {
 
 let sequence = 0
 
-// createId 生成列表内唯一的本地标识。
+// createId 生成跨会话唯一的条目身份：不能再用会话内自增的 img-1、img-2，
+// 否则新标签页追加首张图时会和旧任务里的首图撞号，按 key 上传会写错行。
 export function createId(): string {
   sequence += 1
-  return `img-${sequence}`
+  const cryptoAPI = typeof crypto === 'undefined' ? undefined : crypto
+  if (cryptoAPI !== undefined && typeof cryptoAPI.randomUUID === 'function') {
+    return `img-${cryptoAPI.randomUUID()}`
+  }
+  return `img-${Date.now().toString(36)}${sequence.toString(36)}${Math.random().toString(36).slice(2, 10)}`
 }
 
 // assignSortOrders 按当前顺序重排上传序号，返回新数组。
