@@ -200,3 +200,37 @@ test('旧任务无 item_key 时回落按序号计划', () => {
   assert.equal(result.plan.skipped, 1)
   assert.deepEqual(result.plan.pending.map((item) => item.sortOrder), [2, 3])
 })
+
+test('按 key 补传使用服务端行序号，追加项不受公开版张数限制', () => {
+  // 已发布图集 2 张，末尾新增 k3 的暂存行物理序号为 3。
+  const state = progress(
+    'completed',
+    [
+      { sort_order: 1, item_key: 'k1', status: 'stored' },
+      { sort_order: 2, item_key: 'k2', status: 'stored' },
+      { sort_order: 3, item_key: 'k3', status: 'pending' },
+    ],
+    2,
+  )
+  const result = planUploadsByKey(state, ['k1', 'k2', 'k3'])
+  assert.ok('plan' in result)
+  assert.deepEqual(result.plan.pending, [{ index: 2, sortOrder: 3 }], '只补新增项且用服务端序号')
+  assert.equal(result.plan.skipped, 2, '旧图零重传')
+})
+
+test('按 key 补传在重排后仍按服务端序号发送', () => {
+  const state = progress(
+    'uploading',
+    [
+      { sort_order: 5, item_key: 'a', status: 'pending' },
+      { sort_order: 2, item_key: 'b', status: 'pending' },
+    ],
+    2,
+  )
+  const result = planUploadsByKey(state, ['a', 'b'])
+  assert.ok('plan' in result)
+  assert.deepEqual(result.plan.pending, [
+    { index: 0, sortOrder: 5 },
+    { index: 1, sortOrder: 2 },
+  ])
+})

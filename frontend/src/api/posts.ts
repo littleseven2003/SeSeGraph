@@ -204,13 +204,15 @@ export interface EditDraftPayload {
   cover_sort_order: number
 }
 
-// getEditDraft 读取已发布图集的待提交版本；无草稿返回 null。
+// getEditDraft 读取已发布图集的待提交版本；只有明确的 404 才按「无草稿」返回 null，
+// 网络或权限错误继续抛出，避免把读取失败当成空草稿而覆盖掉服务端已保存的修改。
 export async function getEditDraft(postId: number): Promise<EditDraftPayload | null> {
   try {
     const response = await adminRequest(`/api/posts/${postId}/edit-draft`)
     return (await response.json()) as EditDraftPayload
-  } catch {
-    return null
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null
+    throw error
   }
 }
 

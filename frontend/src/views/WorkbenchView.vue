@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import AppHeader from '../components/AppHeader.vue'
 import BackToTop from '../components/BackToTop.vue'
@@ -8,22 +8,33 @@ import ImageGrid from '../components/workbench/ImageGrid.vue'
 import ModeSwitch from '../components/workbench/ModeSwitch.vue'
 import MetaPanel from '../components/workbench/MetaPanel.vue'
 import TaskProgressCard from '../components/tasks/TaskProgressCard.vue'
+import ThumbProgressDialog from '../components/workbench/ThumbProgressDialog.vue'
+import TaskProgressDialog from '../components/workbench/TaskProgressDialog.vue'
 import {
+  applyEditDraft,
+  changeCover,
   commitPost,
   createPost,
+  fetchMediaBlob,
   fetchProgress,
+  getEditDraft,
   pauseTask,
   publishPost,
+  reorderImages,
+  republishPost,
   resumeTask,
   retryPost,
+  saveEditDraft,
+  stageEditDraft,
   stopTask,
+  updateDraftMeta,
   uploadImage,
   uploadThumb,
   type ServerProgress,
 } from '../api/posts.ts'
+import { fetchPostDetail, type GalleryImage, type PostDetail } from '../api/gallery.ts'
 import { ApiError } from '../api/client.ts'
 import { makeCover } from '../utils/cover.ts'
-import { changeCover } from '../api/posts.ts'
 import { THUMB_MAX_PIXELS, renderThumb } from '../utils/thumbs.ts'
 import { LocalThumbScheduler } from '../utils/local-thumbs.ts'
 import { LocalCompressScheduler } from '../utils/local-compress.ts'
@@ -87,7 +98,6 @@ import { DEFAULT_META_FILENAMES } from '../utils/zip.ts'
 import { cancelArchive, disposeArchiveWorker, imageBlob, unpackArchive } from '../utils/zip-client.ts'
 import { fetchSettings } from '../api/settings.ts'
 import { useRouter } from 'vue-router'
-import { draftState, startDraft } from '../stores/draft.ts'
 import {
   canLeaveResume,
   fallbackDefaults,
@@ -175,6 +185,75 @@ const previewRevealed = ref(false)
 const coverBlurred = computed(() => blurEnabled.value && !coverRevealed.value)
 const previewBlurred = computed(() => blurEnabled.value && !previewRevealed.value)
 
+// ---- 编辑原图集（/posts/:id/workbench）----
+// 只有这条路由按编号读取图集与待提交版本；普通 /workbench 仍是新建与续传。
+const editTargetId = computed(() => {
+  if (route.name !== 'post-workbench') return 0
+  const raw = Number(route.params.id ?? '')
+  return Number.isInteger(raw) && raw > 0 ? raw : 0
+})
+const editMode = computed(() => editTargetId.value > 0)
+const editDetail = ref<PostDetail | null>(null)
+const editLoading = ref(false)
+const editPublished = computed(() => editDetail.value?.publish_state === 'published')
+// editInitial 记录进入编辑时的元信息与清单，用于「未改动直接返回 / 有改动先确认」。
+const editInitial = ref<{ keys: string[]; title: string; description: string; author: string; tags: string[]; coverId: string } | null>(null)
+// editMissing 表示待提交版本里有条目缺少本地原件（刷新后无法补传）。
+const editMissing = ref(false)
+
+// ---- 导入缩略图闸门 ----
+// 清单确定后先逐张生成小图：全部就绪才展示编辑详情，失败列名并可重试/移除/取消。
+const importOpen = ref(false)
+const importPhase = ref<'reading' | 'thumbs' | 'failed'>('reading')
+const importTotal = ref(0)
+const importDone = ref(0)
+const importFailures = ref<string[]>([])
+const importProblems = ref<string[]>([])
+let importSeq = 0
+let importPrevTiles: WorkbenchTile[] = []
+let importPrevCover = ''
+let importWait: (() => void) | null = null
+let importTimer: number | undefined
+// importIds 只统计本批导入的卡片：旧卡片迟到的结果不能把 X/N 提前推到满。
+const importIds = new Set<string>()
+
+// ---- 提交进度弹窗 ----
+const submitOpen = ref(false)
+const submitState = ref<'working' | 'done' | 'failed'>('working')
+const submitPhase = ref<'compressing' | 'uploading' | 'queuing'>('compressing')
+const submitNote = ref('')
+let beforeUnloadBound = false
+
+// 总进度按四阶段的平均比例算，压缩阶段也能随着已处理项数推进。
+const submitPercent = computed(() => {
+  if (submitState.value === 'done') return 100
+  if (stages.value.length === 0) return submitState.value === 'working' ? 2 : 0
+  const sum = stages.value.reduce((total, item) => total + item.ratio, 0)
+  return Math.max(2, Math.min(100, Math.round((sum / stages.value.length) * 100)))
+})
+
+const submitCanPause = computed(
+  () => postId.value > 0 && (phase.value === 'uploading' || serverProgress.value?.status === 'uploading'),
+)
+
+// onBeforeUnload 在压缩/上传期间提示未保存：浏览器只显示通用文案，不能自定义。
+function guardUnload(event: BeforeUnloadEvent): void {
+  event.preventDefault()
+  event.returnValue = ''
+}
+
+function beginSubmitGuard(): void {
+  if (beforeUnloadBound) return
+  beforeUnloadBound = true
+  window.addEventListener('beforeunload', guardUnload)
+}
+
+function endSubmitGuard(): void {
+  if (!beforeUnloadBound) return
+  beforeUnloadBound = false
+  window.removeEventListener('beforeunload', guardUnload)
+}
+
 // 开关重新开启的瞬间把两处临时揭开记录一起复位，避免切页后“漏光”。
 watch(blurEnabled, (on) => {
   if (!on) return
@@ -249,10 +328,14 @@ const channelCount = computed(() => {
 const stages = computed(() =>
   taskStages({
     imageCount: imageCount.value,
-    // 草稿还没压缩时给 0（显示「等待」）；只有旧任务缺记录才给 null（显示「未记录」）。
-    compressedCount: serverProgress.value
-      ? serverProgress.value.compressed_count ?? null
-      : compressDone.value ?? 0,
+    // 本轮刚压缩完时以本地记录为准：任务在压缩前就建好，服务端的 compressed_count 可能还是 0。
+    // 没有本地记录时读服务端；旧任务缺该字段才给 null（显示「未记录」）。
+    compressedCount:
+      compressDone.value !== null
+        ? Math.max(compressDone.value, serverProgress.value?.compressed_count ?? 0)
+        : serverProgress.value
+          ? serverProgress.value.compressed_count ?? null
+          : 0,
     receivedCount: receivedCount.value,
     channelCount: channelCount.value,
     publishState: serverProgress.value?.publish_state ?? 'idle',
@@ -324,11 +407,11 @@ onMounted(() => {
   void applyRoute(resumeIdFromRoute())
 })
 
-// 同页切换 ?resume=<id> 不会重新挂载组件，这里跟着路由重新初始化。
+// 同页切换 ?resume=<id> 或进入 /posts/:id/workbench 不会重新挂载组件，这里跟着路由重新初始化。
 watch(
-  () => route.query.resume,
+  () => [route.name, route.params.id, route.query.resume],
   () => {
-    if (route.name !== 'workbench') return
+    if (route.name !== 'workbench' && route.name !== 'post-workbench') return
     void applyRoute(resumeIdFromRoute())
   },
 )
@@ -369,6 +452,21 @@ function resetForRoute(): void {
   draft.value = { title: '', description: '', tags: [], author: '' }
   message.value = ''
   modeTouched = false
+  // 编辑原图集与导入闸门的状态不带到下一条路由。
+  editDetail.value = null
+  editLoading.value = false
+  editInitial.value = null
+  editMissing.value = false
+  importSeq += 1
+  importOpen.value = false
+  importWait = null
+  importPrevTiles = []
+  importPrevCover = ''
+  importFailures.value = []
+  importProblems.value = []
+  submitOpen.value = false
+  submitState.value = 'working'
+  endSubmitGuard()
   // 只清本页展示，不动本机快照：离开或重新进入续传时提示还能回来。
   resetProgressView()
 }
@@ -379,6 +477,12 @@ async function applyRoute(targetID: number): Promise<void> {
   const seq = (initSeq += 1)
   ready.value = false
   resetForRoute()
+  // 编辑原图集走独立初始化：按编号读图集、待提交版本与进度，不读本机续传快照。
+  if (editTargetId.value > 0) {
+    await loadEditRoute(editTargetId.value, seq)
+    if (seq === initSeq) ready.value = true
+    return
+  }
   // 只有显式带 ?resume=<id> 才进入续传；默认保持干净新建态，不被上次任务阻断。
   const saved = targetID > 0 ? loadTaskFor(storage, targetID) : null
   if (saved) snapshot.value = saved
@@ -589,6 +693,7 @@ async function compressForSubmit(
   await localCompress.idle()
   // 冻结策略下仍待压的项只补排队，由同一个调度器按稳定 ID 去重。
   for (const tile of tiles.value) {
+    if (tile.stored === true) continue
     if (verdictFor(tile).state === 'pending' && !localCompress.has(tile.id)) {
       localCompress.request(tile.id)
     }
@@ -599,6 +704,7 @@ async function compressForSubmit(
   // 已压缩产物在 fitScale 内本就合规；这里主要兜住“小于压缩阈值/保留原图”等未过压缩的原件。
   if (frozenMode === 'photo') {
     for (const tile of tiles.value) {
+      if (tile.stored === true) continue
       if ((tile.kind ?? 'image') === 'video' || tile.animated) continue
       const header = await readImageSize(tile.blob).catch(() => null)
       if (photoDimensionProblem(header) === '') continue
@@ -623,6 +729,7 @@ async function compressForSubmit(
   const compressed: WorkbenchTile[] = []
   let kept = 0
   for (const tile of tiles.value) {
+    if (tile.stored === true) continue
     const verdict = verdictFor(tile)
     if (verdict.state === 'blocked') blocked.push(tile)
     else if (tile.compressFailed) failed.push(tile)
@@ -698,6 +805,19 @@ async function refreshCover(): Promise<void> {
     clearCover()
     return
   }
+  // 已存在服务端的媒体直接展示站内小图：不重新下载原件，也不改写封面缩略图。
+  if (tile.missingSource === true) {
+    clearCover()
+    return
+  }
+  if (tile.stored === true) {
+    if (token !== coverSeq || coverTile.value?.id !== tile.id) return
+    coverPreview.value = tile.thumbUrl
+    coverDataUrl.value = ''
+    coverBytes.value = 0
+    coverOwnerId.value = tile.id
+    return
+  }
   try {
     const cover = await makeCover(tile.posterBlob ?? tile.blob)
     if (token !== coverSeq || coverTile.value?.id !== tile.id) return
@@ -729,6 +849,11 @@ const localThumbs = new LocalThumbScheduler(thumbQueue, {
   render: async (id) => {
     const tile = tiles.value.find((item) => item.id === id)
     if (tile === undefined) throw new Error('该项已不在列表中')
+    // 编辑原图集时已存媒体没有本地原件：按物理序号回源取一次，只为生成小图。
+    if (tile.stored === true && tile.blob.size === 0 && tile.serverOrder !== undefined && postId.value > 0) {
+      const blob = await fetchMediaBlob(postId.value, tile.serverOrder)
+      return renderThumb(blob, THUMB_MAX_PIXELS)
+    }
     const source = tile.kind === 'video' ? (tile.posterBlob ?? tile.blob) : tile.blob
     return renderThumb(source, THUMB_MAX_PIXELS)
   },
@@ -737,13 +862,35 @@ const localThumbs = new LocalThumbScheduler(thumbQueue, {
     if (tile === undefined) return
     tile.thumbBlob = blob
     tile.thumbUrl = URL.createObjectURL(blob)
+    tile.thumbFailed = false
+  },
+  settle: (id, outcome) => {
+    const tile = tiles.value.find((item) => item.id === id)
+    if (tile === undefined) return
+    // 失败要落到卡片上：网格显示可重试的失败占位，导入弹窗据此列文件名。
+    if (outcome === 'failed') tile.thumbFailed = true
+    if (importPhase.value !== 'thumbs' || importWait === null) return
+    if (!importIds.has(id)) return
+    importDone.value += 1
+    if (outcome === 'failed') importFailures.value = [...importFailures.value, tile.name]
+    if (importDone.value >= importTotal.value) {
+      const resume = importWait
+      importWait = null
+      resume()
+    }
   },
 })
 
 // queueLocalThumb 生成网格用的 512px 小图；网格只挂这份小图，绝不挂原图 Blob。
-// 失败保留静默占位，等抽屉按需补齐或重试。
+// 失败落到卡片状态上，由导入弹窗或网格的重试入口显式补生成。
 function queueLocalThumb(tile: WorkbenchTile): void {
   if (tile.thumbUrl !== '' || tile.thumbBlob !== undefined) return
+  if (tile.thumbFailed === true) return
+  // 导入闸门开着时按「已排队项数」推进 X/N；重试时会再次计数。
+  if (importOpen.value && importPhase.value === 'thumbs') {
+    importIds.add(tile.id)
+    importTotal.value += 1
+  }
   localThumbs.request(tile.id)
 }
 
@@ -844,6 +991,8 @@ function queueLocalCompress(tile: WorkbenchTile): void {
   )
   if (verdict.state !== 'pending') return
   if (tile.compressedFrom !== undefined) return
+  // 已存在服务端的媒体不再压缩重传：只有本次新增的本地原件需要处理。
+  if (tile.stored === true) return
   localCompress.request(tile.id)
 }
 
@@ -920,9 +1069,151 @@ function announceStatus(): void {
   }
 }
 
+// beginImport 打开导入弹窗并记下当前画布：取消时原样恢复，不丢已选媒体。
+function beginImport(): number {
+  importSeq += 1
+  importPrevTiles = tiles.value.slice()
+  importPrevCover = coverId.value
+  importOpen.value = true
+  importPhase.value = 'reading'
+  importTotal.value = 0
+  importDone.value = 0
+  importFailures.value = []
+  importProblems.value = []
+  importIds.clear()
+  return importSeq
+}
+
+// releaseAbsent 回收已经不在画布上的旧卡片：取消要恢复它们，所以只能等导入真正完成后再释放。
+function releaseAbsent(previous: WorkbenchTile[]): void {
+  for (const tile of previous) {
+    if (tiles.value.some((item) => item.id === tile.id)) continue
+    if (tile.previewUrl !== '') URL.revokeObjectURL(tile.previewUrl)
+    if (tile.thumbUrl !== '') URL.revokeObjectURL(tile.thumbUrl)
+    tile.thumbBlob = undefined
+  }
+}
+
+// finishImport 关闭闸门并展示编辑详情；旧画布在此时才回收。
+function finishImport(): void {
+  if (importTimer !== undefined) {
+    window.clearTimeout(importTimer)
+    importTimer = undefined
+  }
+  importWait = null
+  importOpen.value = false
+  importPhase.value = 'thumbs'
+  releaseAbsent(importPrevTiles)
+  importPrevTiles = []
+  void nextTick(() => window.scrollTo({ top: 0, behavior: 'smooth' }))
+}
+
+// cancelImport 作废本批：在途小图结果丢弃，恢复导入前的媒体与封面。
+function cancelImport(): void {
+  importSeq += 1
+  if (importTimer !== undefined) {
+    window.clearTimeout(importTimer)
+    importTimer = undefined
+  }
+  importWait = null
+  importOpen.value = false
+  const current = tiles.value
+  tiles.value = importPrevTiles
+  coverId.value = importPrevCover
+  for (const tile of current) {
+    if (importPrevTiles.some((item) => item.id === tile.id)) continue
+    if (tile.previewUrl !== '') URL.revokeObjectURL(tile.previewUrl)
+    if (tile.thumbUrl !== '') URL.revokeObjectURL(tile.thumbUrl)
+    tile.thumbBlob = undefined
+  }
+  importPrevTiles = []
+  // 作废在途生成，再给恢复出来的卡片补上还没生成的小图。
+  localThumbs.reset()
+  for (const tile of tiles.value) queueLocalThumb(tile)
+  void refreshCover()
+  message.value = '已取消本次导入'
+}
+
+// runThumbGate 清单确定后逐张等待小图：全部结束按失败项进入 failed，或直接完成。
+// 超过 120 秒仍未结束的项按失败处理，避免弹窗无限转圈。
+async function runThumbGate(seq: number, apply: () => void): Promise<void> {
+  if (seq !== importSeq) return
+  importPhase.value = 'thumbs'
+  importTotal.value = 0
+  importDone.value = 0
+  importFailures.value = []
+  importIds.clear()
+  let resolve: (() => void) | null = null
+  const waiting = new Promise<void>((done) => {
+    resolve = done
+  })
+  importWait = resolve
+  apply()
+  if (importTotal.value === 0) {
+    finishImport()
+    return
+  }
+  importTimer = window.setTimeout(() => {
+    for (const tile of tiles.value) {
+      if (tile.thumbUrl === '' && tile.thumbFailed !== true) {
+        tile.thumbFailed = true
+        importFailures.value = [...importFailures.value, tile.name]
+      }
+    }
+    const resume = importWait
+    importWait = null
+    resume?.()
+  }, 120_000)
+  await waiting
+  if (seq !== importSeq) return
+  if (importTimer !== undefined) {
+    window.clearTimeout(importTimer)
+    importTimer = undefined
+  }
+  if (importFailures.value.length > 0) {
+    importPhase.value = 'failed'
+    return
+  }
+  finishImport()
+}
+
+// retryImportFailures 只重排失败项：成功项不再解码，进度从 0 重新计。
+function retryImportFailures(): void {
+  const failed = tiles.value.filter((tile) => tile.thumbFailed === true)
+  if (failed.length === 0) {
+    finishImport()
+    return
+  }
+  void runThumbGate(importSeq, () => {
+    for (const tile of failed) {
+      tile.thumbFailed = false
+      queueLocalThumb(tile)
+    }
+  })
+}
+
+// removeImportFailures 移除生成不出小图的项后继续：保留其余媒体进入编辑详情。
+function removeImportFailures(): void {
+  const failed = tiles.value.filter((tile) => tile.thumbFailed === true)
+  let next = tiles.value
+  for (const tile of failed) next = removeItem(next, tile.id)
+  tiles.value = assignSortOrders(next)
+  for (const tile of failed) {
+    if (tile.previewUrl !== '') URL.revokeObjectURL(tile.previewUrl)
+    if (tile.thumbUrl !== '') URL.revokeObjectURL(tile.thumbUrl)
+  }
+  if (tiles.value.length === 0) {
+    cancelImport()
+    message.value = '没有可保留的媒体，已取消本次导入'
+    return
+  }
+  finishImport()
+}
+
 async function onZip(file: File): Promise<void> {
+  const seq = beginImport()
   working.value = true
-  message.value = '正在解压压缩包…'
+  message.value = ''
   try {
     // 解压放到 Worker 里逐项展开：大包不会占住主线程，展开一项就交接成 Blob，
     // 客户端不再累积整包展开字节，内存峰值压在单张体积上。
@@ -943,9 +1234,10 @@ async function onZip(file: File): Promise<void> {
         })
       },
     )
-    message.value = ''
+    if (seq !== importSeq) return
     if (!result.ok) {
       // 解压被取消（清空或离开）时不当作错误提示，避免把用户的主动操作报成失败。
+      importOpen.value = false
       if (result.cancelled === true) {
         message.value = '已取消本次解压'
         return
@@ -954,18 +1246,22 @@ async function onZip(file: File): Promise<void> {
       return
     }
     if (entries.length > MAX_IMAGE_COUNT) {
+      importOpen.value = false
       pushError(`单个帖子最多 ${MAX_IMAGE_COUNT} 张图片，请先精简压缩包`)
       return
     }
-    releaseTiles(tiles.value)
-    // 压缩包内同样统一预处理：视频读首帧、photo 模式超大静态图先压缩。
+    // 压缩包内同样统一预处理：视频读首帧、标记动图，高保真压缩留到提交阶段。
     const problems: string[] = []
     const next = await prepareTiles(entries, problems)
-    if (problems.length > 0) pushError(problems.join('；'))
+    if (seq !== importSeq) return
+    importProblems.value = problems
     metaText.value = result.metaText
     metaSource.value = result.metaText === '' ? '' : result.metaName
-    applyTiles(next)
-    restoreOrder()
+    await runThumbGate(seq, () => {
+      applyTiles(next)
+      restoreOrder()
+    })
+    if (seq !== importSeq) return
     if (result.metaText !== '') {
       // 包内存在说明文件时自动预填，解析方式与手动重读一致，缺失字段仍可手动补充。
       draft.value = prefillFromMeta(result.metaText, metaParseMode.value)
@@ -977,6 +1273,7 @@ async function onZip(file: File): Promise<void> {
     }
     void refreshCover()
   } catch {
+    importOpen.value = false
     pushError('压缩包读取失败，请确认文件完整且没有加密')
   } finally {
     working.value = false
@@ -984,6 +1281,7 @@ async function onZip(file: File): Promise<void> {
 }
 
 async function onImages(files: File[], unread: string[] = []): Promise<void> {
+  const seq = beginImport()
   message.value = ''
   // 续传重选会整体替换旧选择，配额按新批次计算，避免旧列表占满 500 张上限。
   const replace = snapshot.value !== null && !resuming.value
@@ -1028,11 +1326,13 @@ async function onImages(files: File[], unread: string[] = []): Promise<void> {
     }
     tally.read = Math.max(0, files.length - metaSeen + unread.length)
     if (entries.length === 0) {
+      importOpen.value = false
       pushError(selectionSummary(tally))
       return
     }
     const problems: string[] = []
     const accepted = await prepareTiles(entries, problems)
+    if (seq !== importSeq) return
     // 续传：按快照里的 item_key 精确复用条目身份，刷新/关页后重选同一批文件不会错图。
     if (snapshot.value !== null) {
       for (const tile of accepted) {
@@ -1046,18 +1346,19 @@ async function onImages(files: File[], unread: string[] = []): Promise<void> {
     }
     tally.added = accepted.length
     if (accepted.length === 0) {
+      importOpen.value = false
       pushError([selectionSummary(tally), ...problems].join('；'))
       return
     }
+    importProblems.value = problems
     // 文件夹与多图入口默认按文件名自然排序；续传时失配的旧选择整体替换掉。
     const sorted = sortByNaturalName(accepted, (tile) => tile.name)
-    if (replace) {
-      releaseTiles(tiles.value)
-      coverId.value = ''
-    }
-    applyTiles(appendSelection(tiles.value, sorted, replace))
-    restoreOrder()
-    void refreshCover()
+    if (replace) coverId.value = ''
+    await runThumbGate(seq, () => {
+      applyTiles(appendSelection(replace ? [] : tiles.value, sorted, replace))
+      restoreOrder()
+    })
+    if (seq !== importSeq) return
     // 命中元信息文件时按设置的模式预填，草稿页与一键提交沿用这份 draft。
     if (metaFile !== null) {
       try {
@@ -1074,6 +1375,7 @@ async function onImages(files: File[], unread: string[] = []): Promise<void> {
     const summary = selectionSummary(tally)
     const detail = [summary, ...problems].filter((text) => text !== '')
     if (detail.length > 0) message.value = detail.join('；')
+    void refreshCover()
   } finally {
     working.value = false
   }
@@ -1161,6 +1463,8 @@ let coverJob: Promise<void> = Promise.resolve()
 function onSelectCover(id: string): void {
   coverId.value = id
   void refreshCover()
+  // 编辑原图集时封面随待提交版本一起保存，不在这里单独改远端。
+  if (editMode.value) return
   // 任务已创建时同步把新封面写给服务端；提交压缩期间先不改，避免与提交冲突。
   if (postId.value === 0 || coverLocked.value) return
   const tile = tiles.value.find((item) => item.id === id)
@@ -1348,8 +1652,8 @@ function discardSnapshot(): void {
 
 function clearAll(): void {
   if (!ready.value) return
-  // 换一批文件：作废在途生成、压缩与交接，迟到的结果不再挂回空网格或跳转草稿页。
-  handoffSeq += 1
+  // 换一批文件：作废在途生成与压缩，迟到的结果不再挂回空网格。
+  importSeq += 1
   if (working.value) cancelArchive()
   bumpStrategy()
   localThumbs.reset()
@@ -1370,80 +1674,6 @@ function clearAll(): void {
 }
 
 const router = useRouter()
-
-// 继续编辑：把小图与当前元信息交给草稿页，后续补齐排序与封面再提交。
-// handoffSeq 标记本批交接：离页或重新导入后递增，迟到的等待结果不再跳转。
-let handoffSeq = 0
-const handingOff = ref(false)
-
-async function goDraft(): Promise<void> {
-  if (tiles.value.length === 0) {
-    pushError('请先选择图片或视频')
-    return
-  }
-  if (handingOff.value) return
-  handingOff.value = true
-  const seq = (handoffSeq += 1)
-  try {
-    // 只等还在排队的项：失败项已从调度里移除，不会被当成「还在生成」空等。
-    const deadline = Date.now() + 20_000
-    while (localThumbs.size() > 0 && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 120))
-    }
-    if (seq !== handoffSeq) return
-  } finally {
-    handingOff.value = false
-  }
-  const draftImages = tiles.value.map((tile) => {
-    // 交接原始文件：工作台可能已按当前画质压过一份，草稿页须按最终画质重新决定传哪份，
-    // 否则「省流量压成 WebP 后进草稿切回原图」会把压缩件当成原图上传。
-    const source = tile.sourceBlob ?? tile.blob
-    const sourceMime = tile.sourceMime ?? (tile.mime !== '' ? tile.mime : source.type)
-    return {
-      key: tile.id,
-      file: new File([source], tile.name, { type: sourceMime }),
-      thumbBlob: tile.thumbBlob,
-      kind: (tile.kind === 'video' ? 'video' : 'image') as 'video' | 'image',
-      name: tile.name,
-      size: tile.sourceSize ?? tile.size,
-    }
-  })
-  // 建立私有草稿帖（允许空标题、默认仅存图），随后同一标签页进入 /posts/:id 编辑与提交。
-  const chosenTile = coverTile.value
-  const chosenOrder = chosenTile?.sortOrder ?? 0
-  const coverReady = chosenOrder > 0 && coverDataUrl.value !== '' && coverOwnerId.value === chosenTile?.id
-  try {
-    const created = await createPost({
-      title: draft.value.title.trim(),
-      description: draft.value.description,
-      author_name: draft.value.author.trim(),
-      upload_mode: mode.value === 'document' ? 'document' : 'photo',
-      image_count: draftImages.length,
-      cover_thumbnail: coverReady ? coverDataUrl.value : '',
-      cover_sort_order: coverReady ? chosenOrder : 0,
-      publish_intent: '',
-      draft: true,
-      item_keys: draftImages.map((item) => item.key),
-      tags: draft.value.tags,
-      compressed_count: compressDone.value ?? undefined,
-    })
-    startDraft(draftImages)
-    draftState.postId = created.id
-    draftState.meta = {
-      title: draft.value.title,
-      description: draft.value.description,
-      authorName: draft.value.author,
-      uploadMode: mode.value === 'document' ? 'document' : 'photo',
-      autoCompress: autoCompress.value,
-      publishIntent: '',
-      tags: draft.value.tags.join(','),
-      coverKey: '',
-    }
-    void router.push(`/posts/${String(created.id)}`)
-  } catch {
-    pushError('建立草稿失败，请稍后重试')
-  }
-}
 
 // submitFromWorkbench 在工作台一步提交：按所选发布方式走现有提交锁与补传逻辑。
 async function submitFromWorkbench(): Promise<void> {
@@ -1512,12 +1742,16 @@ async function ensureTask(intent: 'auto' | 'manual', routeRound = initSeq): Prom
   return postId.value
 }
 
-// 发布：建任务 → 按服务端进度补传 → 提交入队，快照保留以便刷新后查看与重试。
+// 发布：校验 → 冻结任务清单并写续传快照 → 压缩 → 按服务端进度补传 → 提交入队。
 // intent=auto 表示管理员在提交时明确选了「提交并发布」，服务端会持久化并在同步完成后自动入队。
 async function publish(intent: 'auto' | 'manual' = 'manual'): Promise<void> {
   // 提交锁覆盖压缩与上传整段：双击、换模式、排序都不能插进来。
   // 压缩/上传进行中、正在追加文件或解包 ZIP 时都不接受新的提交。
   if (submitBlocked({ busy: busy.value, submitting: submitting.value }) || working.value) return
+  if (editMode.value) {
+    await submitEdit()
+    return
+  }
   message.value = ''
   if (tiles.value.length === 0) {
     pushError('请先选择图片或视频')
@@ -1557,21 +1791,58 @@ async function publish(intent: 'auto' | 'manual' = 'manual'): Promise<void> {
   submitting.value = true
   // 本轮轮次在压缩之前固定：压缩期间切走，后续上传与收尾都不再写回。
   const routeRound = initSeq
+  compressDone.value = 0
+  submitOpen.value = true
+  submitState.value = 'working'
+  submitPhase.value = 'compressing'
+  submitNote.value = '正在固定任务清单并压缩本次媒体…'
+  beginSubmitGuard()
   try {
+    // 先建任务并写入续传快照，再压缩：压缩阶段关页也已经有任务可续传。
+    const id = await ensureTask(intent, routeRound)
+    if (routeRound !== initSeq) return
+    if (id === null) {
+      submitState.value = 'failed'
+      submitNote.value = '任务清单与本地文件不一致，请重新选择同一批文件后再提交。'
+      endSubmitGuard()
+      return
+    }
     const frozen = freezeSubmitStrategy(mode.value, autoCompress.value)
     const compression = await compressForSubmit(frozen.mode, frozen.autoCompress)
     if (routeRound !== initSeq) return
     if (compression.problem !== '') {
+      submitState.value = 'failed'
+      submitNote.value = compression.problem
       pushError(compression.problem)
+      endSubmitGuard()
       return
     }
-    if (compression.summary !== '') {
-      message.value = compression.summary
-    }
+    if (compression.summary !== '') message.value = compression.summary
     compressDone.value = tiles.value.length
 
+    submitPhase.value = 'uploading'
+    submitNote.value = `正在上传 ${tiles.value.length} 项媒体，已完成上传的项不会重复上传…`
     phase.value = 'creating'
     await runUpload(intent, routeRound)
+    if (routeRound !== initSeq) return
+    const paused = (serverProgress.value?.control_state ?? 'running') !== 'running'
+    if ((phase.value as Phase) === 'queued') {
+      submitState.value = 'done'
+      submitNote.value = '任务已进入上传队列，可以关闭此页面；同步与发布继续在服务端运行。'
+    } else if (paused) {
+      submitState.value = 'done'
+      submitNote.value = '任务已暂停，可以关闭此页面；继续上传只会补未完成的项。'
+    } else {
+      submitState.value = 'failed'
+      submitNote.value = '本轮上传没有完成，可关闭后继续上传，只会补未完成的项。'
+    }
+    endSubmitGuard()
+  } catch (error) {
+    if (routeRound === initSeq) {
+      submitState.value = 'failed'
+      submitNote.value = error instanceof ApiError ? error.message : '提交失败，请稍后重试。'
+      endSubmitGuard()
+    }
   } finally {
     submitting.value = false
   }
@@ -1682,8 +1953,410 @@ async function runUpload(intent: 'auto' | 'manual', routeRound = initSeq): Promi
   }
 }
 
+// ---- 编辑原图集：读取、还原、提交与返回 ----
+
+function apiMessageOf(error: unknown, fallback: string): string {
+  return error instanceof ApiError && error.message !== '' ? error.message : fallback
+}
+
+interface EditCurrent {
+  keys: string[]
+  title: string
+  description: string
+  author: string
+  tags: string[]
+  coverId: string
+}
+
+function editCurrent(): EditCurrent {
+  return {
+    keys: tiles.value.map((tile) => tile.id),
+    title: draft.value.title.trim(),
+    description: draft.value.description.trim(),
+    author: draft.value.author.trim(),
+    tags: draft.value.tags,
+    coverId: coverId.value,
+  }
+}
+
+// editSnapshot 记下进入编辑时的状态，用于「未改动直接返回 / 有改动先确认」。
+function editSnapshot(): EditCurrent {
+  return editCurrent()
+}
+
+function hasEditChanges(): boolean {
+  const initial = editInitial.value
+  if (initial === null) return false
+  const now = editCurrent()
+  return (
+    now.keys.join('\u0000') !== initial.keys.join('\u0000') ||
+    now.title !== initial.title ||
+    now.description !== initial.description ||
+    now.author !== initial.author ||
+    now.tags.join('\u0000') !== initial.tags.join('\u0000') ||
+    now.coverId !== initial.coverId
+  )
+}
+
+// buildEditTile 把服务端已存条目还原成一张只读卡片：使用站内缩略图，不下载原件。
+function buildEditTile(target: number, key: string, index: number, image: GalleryImage | undefined): WorkbenchTile {
+  const done = image !== undefined && (image.status === 'stored' || image.status === 'uploaded')
+  const missing = image === undefined || (!done && image.file_size === 0)
+  const mime = image?.mime_type ?? ''
+  // 只信服务端已落盘的 thumb_url；没有时留空，交给调度器用原媒体现生成一次。
+  const thumb = image === undefined || !done ? '' : image.thumb_url
+  return {
+    id: key,
+    name: image !== undefined && image.short_code !== '' ? `已存媒体 ${image.short_code}` : `第 ${index + 1} 项`,
+    size: image?.file_size ?? 0,
+    sourceSize: image?.file_size ?? 0,
+    mime,
+    kind: mime.startsWith('video/') ? 'video' : 'image',
+    blob: new Blob([]),
+    sortOrder: 0,
+    previewUrl: '',
+    thumbUrl: thumb,
+    stored: done,
+    shortCode: image?.short_code ?? '',
+    serverOrder: image?.sort_order,
+    missingSource: missing,
+    thumbFailed: false,
+  }
+}
+
+// loadEditRoute 读取当前图集与待提交版本：只有明确的 404 才按「没有编辑草稿」处理。
+async function loadEditRoute(target: number, seq: number): Promise<void> {
+  editLoading.value = true
+  message.value = ''
+  try {
+    const detail = await fetchPostDetail(target)
+    if (seq !== initSeq) return
+    const progress = await fetchProgress(target).catch(() => null)
+    if (seq !== initSeq) return
+    let edit: Awaited<ReturnType<typeof getEditDraft>> = null
+    let draftUnavailable = false
+    try {
+      edit = await getEditDraft(target)
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 404)) draftUnavailable = true
+    }
+    if (seq !== initSeq) return
+
+    editDetail.value = detail
+    postId.value = detail.id
+    serverProgress.value = progress
+    mode.value = detail.upload_mode === 'document' ? 'document' : 'photo'
+    autoCompress.value = readAutoCompress(storage)
+    phase.value = progress === null ? 'queued' : progress.status === 'uploading' ? 'idle' : progress.status === 'failed' ? 'failed' : 'queued'
+
+    const imageByKey = new Map<string, GalleryImage>()
+    for (const image of detail.images) {
+      const key = image.item_key ?? ''
+      if (key !== '') imageByKey.set(key, image)
+    }
+    let keys: string[] = []
+    if (edit !== null && edit.keys.length > 0) {
+      keys = edit.keys.filter((key) => key.trim() !== '')
+    } else {
+      keys = detail.images
+        .slice()
+        .sort((left, right) => left.sort_order - right.sort_order)
+        .map((image) => image.item_key ?? '')
+        .filter((key) => key !== '')
+    }
+    const next = keys.map((key, index) => buildEditTile(target, key, index, imageByKey.get(key)))
+
+    const meta = edit ?? {
+      title: detail.title,
+      description: detail.description,
+      author_name: detail.author_name,
+      tags: detail.tags,
+      cover_sort_order: detail.cover_sort_order,
+    }
+    draft.value = {
+      title: meta.title,
+      description: meta.description,
+      tags: [...(meta.tags ?? [])],
+      author: meta.author_name,
+    }
+    const coverOrder = meta.cover_sort_order > 0 ? meta.cover_sort_order : detail.cover_sort_order
+    applyTiles(next)
+    coverId.value = next[coverOrder - 1]?.id ?? next[0]?.id ?? ''
+    void refreshCover()
+    // 进度标记按展示顺序恢复，物理序号与展示顺序可能不同。
+    const statusesNext: Record<number, UploadStatus> = {}
+    for (const tile of tiles.value) statusesNext[tile.sortOrder] = tile.stored === true ? 'stored' : 'pending'
+    statuses.value = statusesNext
+    editMissing.value = tiles.value.some((tile) => tile.missingSource === true)
+    editInitial.value = editSnapshot()
+    if (draftUnavailable) {
+      message.value = '待提交版本读取失败，已按当前版本展示；保存时会重新建立待提交版本。'
+    } else if (edit !== null) {
+      message.value = '已恢复上次未提交的修改，可继续编辑后保存。'
+    }
+  } catch (error) {
+    if (seq !== initSeq) return
+    pushError(
+      error instanceof ApiError && error.status === 404
+        ? '图集不存在或已被删除'
+        : apiMessageOf(error, '读取图集失败，请返回图集页重试'),
+    )
+  } finally {
+    if (seq === initSeq) editLoading.value = false
+  }
+}
+
+// refreshEditState 应用成功后重新读取图集与进度，并把新增条目标记为已存。
+async function refreshEditState(target: number, routeRound: number): Promise<void> {
+  const [detail, progress] = await Promise.all([
+    fetchPostDetail(target).catch(() => null),
+    fetchProgress(target).catch(() => null),
+  ])
+  if (routeRound !== initSeq || editTargetId.value !== target) return
+  if (detail !== null) editDetail.value = detail
+  if (progress !== null) {
+    serverProgress.value = progress
+    phase.value = progress.status === 'uploading' ? 'idle' : progress.status === 'failed' ? 'failed' : 'queued'
+    const byKey = new Map(
+      progress.images.filter((image) => (image.item_key ?? '') !== '').map((image) => [image.item_key as string, image]),
+    )
+    for (const tile of tiles.value) {
+      const row = byKey.get(tile.id)
+      if (row === undefined) continue
+      tile.serverOrder = row.sort_order
+      if (row.status === 'stored' || row.status === 'uploaded') {
+        tile.stored = true
+        tile.missingSource = false
+      }
+    }
+  }
+  editMissing.value = tiles.value.some((tile) => tile.missingSource === true)
+}
+
+// uploadNewItems 只补本次新增的本地媒体：按条目身份对齐服务端行，旧图零重传。
+async function uploadNewItems(
+  target: number,
+  progress: ServerProgress,
+  round: number,
+  routeRound: number,
+): Promise<void> {
+  const local = tiles.value.filter((tile) => tile.stored !== true && tile.missingSource !== true)
+  if (local.length === 0) return
+  const planned = planUploadsByKey(progress, local.map((tile) => tile.id))
+  if ('error' in planned) throw new Error(planned.error)
+  if (planned.plan.pending.length === 0) return
+  const queue = planUploadQueue(local, planned.plan.pending)
+  const concurrency = effectiveUploadConcurrency(
+    readUploadConcurrency(window.localStorage),
+    rules.value.uploadConcurrency,
+  )
+  const failure = await runUploadPool(queue, concurrency, async (item) => {
+    if (routeRound !== initSeq) return
+    statuses.value = { ...statuses.value, [item.sortOrder]: 'uploading' }
+    const uploaded = await uploadImage(
+      target,
+      item.sortOrder,
+      item.tile.blob,
+      item.tile.mime,
+      round,
+      undefined,
+      item.tile.id,
+    )
+    if (routeRound !== initSeq) return
+    statuses.value = { ...statuses.value, [item.sortOrder]: 'uploaded' }
+    queueThumbQuietly(target, item.sortOrder, item.tile, uploaded.media_version)
+  })
+  if (failure !== null) throw failure.error
+}
+
+// syncServerOrders 应用新版本后按 key 取回物理序号：追加项的物理序号是 MAX+1，
+// 与展示顺序不同，读原图生成封面时必须用物理序号，不能拿展示下标去取。
+async function syncServerOrders(target: number): Promise<void> {
+  const progress = await fetchProgress(target).catch(() => null)
+  if (progress === null) return
+  const byKey = new Map(
+    progress.images.filter((image) => (image.item_key ?? '') !== '').map((image) => [image.item_key as string, image]),
+  )
+  for (const tile of tiles.value) {
+    const row = byKey.get(tile.id)
+    if (row !== undefined) tile.serverOrder = row.sort_order
+  }
+}
+
+// pushEditCover 更换封面时生成新的缩略图并写回：已存媒体按物理序号回源读取。
+async function pushEditCover(target: number): Promise<void> {
+  const tile = coverTile.value
+  if (tile === undefined) return
+  let dataUrl = coverDataUrl.value
+  if (dataUrl === '' || coverOwnerId.value !== tile.id) {
+    const source =
+      tile.stored === true
+        ? await fetchMediaBlob(target, tile.serverOrder ?? tile.sortOrder)
+        : tile.posterBlob ?? tile.blob
+    const cover = await makeCover(source)
+    dataUrl = cover.dataUrl
+  }
+  await changeCover(target, tile.sortOrder, dataUrl)
+}
+
+// submitEdit 统一保存入口：上传中的草稿走元信息+重排+补传；已完成图集走待提交版本→暂存→补传→应用。
+async function submitEdit(): Promise<void> {
+  const detail = editDetail.value
+  if (detail === null) return
+  if (submitBlocked({ busy: busy.value, submitting: submitting.value }) || working.value) return
+  message.value = ''
+  if (tiles.value.length === 0) {
+    pushError('请至少保留一项媒体')
+    return
+  }
+  if (draft.value.title.trim() === '') {
+    pushError('请填写总标题')
+    return
+  }
+  if (editMissing.value) {
+    pushError('有待提交条目缺少本地原件，请移除该条目或重新选择文件后再保存')
+    return
+  }
+  const publishing = detail.publish_state === 'published'
+  submitting.value = true
+  const routeRound = initSeq
+  submitOpen.value = true
+  submitState.value = 'working'
+  submitPhase.value = 'compressing'
+  submitNote.value = publishing ? '正在保存修改，随后更新 Telegraph 页面…' : '正在保存修改…'
+  beginSubmitGuard()
+  try {
+    const keys = tiles.value.map((tile) => tile.id)
+    const coverOrder = Math.max(1, tiles.value.findIndex((tile) => tile.id === coverId.value) + 1)
+    if (detail.status === 'uploading') {
+      const before = await fetchProgress(detail.id)
+      if (routeRound !== initSeq) return
+      // 在途任务先暂停并等 Worker 交还，避免与重排/补传互相覆盖。
+      if (before.control_state === 'running' && (before.status === 'queued' || before.status === 'publishing')) {
+        await pauseTask(detail.id)
+        if (routeRound !== initSeq) return
+        // 发布中的 Worker 要到下一个检查点才会交还；最多等 15 秒，超时仍按错误提示处理。
+        const deadline = Date.now() + 15_000
+        while (before.status === 'publishing' && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 300))
+          const handedBack = await fetchProgress(detail.id).catch(() => null)
+          if (handedBack === null || handedBack.status !== 'publishing') break
+          if (routeRound !== initSeq) return
+        }
+      }
+      await updateDraftMeta(detail.id, {
+        title: draft.value.title.trim(),
+        description: draft.value.description,
+        author_name: draft.value.author.trim(),
+        upload_mode: mode.value,
+        tags: draft.value.tags,
+        cover_sort_order: coverOrder,
+        cover_thumbnail: coverDataUrl.value,
+      })
+      if (routeRound !== initSeq) return
+      await reorderImages(detail.id, keys, coverOrder, before.upload_round)
+      if (routeRound !== initSeq) return
+      const current = await fetchProgress(detail.id)
+      submitPhase.value = 'uploading'
+      submitNote.value = '正在上传新增媒体，只补未完成的项…'
+      await uploadNewItems(detail.id, current, current.upload_round, routeRound)
+      if (routeRound !== initSeq) return
+      const after = await fetchProgress(detail.id)
+      if (after.status === 'uploading') {
+        // 续传沿用画集原来的发布意图：编辑页不再让用户重选，避免仅存图的图集被顺手公开。
+        const intent = (before.publish_intent ?? '') === 'auto' ? 'auto' : ''
+        await commitPost(detail.id, intent, after.upload_round)
+      }
+      submitState.value = 'done'
+      submitNote.value = '草稿修改已保存；继续上传只会补未完成的项。'
+    } else {
+      await saveEditDraft(detail.id, {
+        title: draft.value.title.trim(),
+        description: draft.value.description,
+        author_name: draft.value.author.trim(),
+        tags: draft.value.tags,
+        keys,
+        cover_sort_order: coverOrder,
+      })
+      if (routeRound !== initSeq) return
+      const staged = await stageEditDraft(detail.id)
+      if (routeRound !== initSeq) return
+      const current = await fetchProgress(detail.id)
+      submitPhase.value = 'uploading'
+      submitNote.value = '正在补传新增媒体，旧图不会重传…'
+      await uploadNewItems(detail.id, current, staged.upload_round, routeRound)
+      if (routeRound !== initSeq) return
+      await applyEditDraft(detail.id)
+      if (routeRound !== initSeq) return
+      const coverChanged = detail.cover_sort_order !== coverOrder
+      if (coverChanged) {
+        try {
+          await syncServerOrders(detail.id)
+          await pushEditCover(detail.id)
+        } catch {
+          message.value = '封面缩略图更新失败，可稍后在图集详情页重新设置封面'
+        }
+      }
+      if (publishing) {
+        submitPhase.value = 'queuing'
+        submitNote.value = '正在同步 Telegraph 页面，原首页链接保持不变…'
+        await republishPost(detail.id)
+      }
+      submitState.value = 'done'
+      submitNote.value = publishing ? '修改已应用并同步到 Telegraph，原首页链接不变。' : '修改已应用，图集保持私有。'
+    }
+    if (routeRound !== initSeq) return
+    endSubmitGuard()
+    editInitial.value = editSnapshot()
+    await refreshEditState(detail.id, routeRound)
+  } catch (error) {
+    if (routeRound === initSeq) {
+      submitState.value = 'failed'
+      submitNote.value = apiMessageOf(error, '保存修改失败，请稍后重试。')
+      endSubmitGuard()
+    }
+  } finally {
+    submitting.value = false
+  }
+}
+
+// leaveEdit 返回图集：未改动直接返回，有改动先确认；服务端已保存的待提交版本不会被删。
+function leaveEdit(): void {
+  const target = editTargetId.value
+  if (target <= 0) return
+  if (hasEditChanges() && !window.confirm('放弃本次未提交的修改并返回图集？已保存的待提交版本仍可恢复。')) return
+  void router.push(`/posts/${String(target)}`)
+}
+
+// onThumbError 处理站内小图失效：清掉坏地址，退回可重试的失败占位，避免一直显示破图。
+function onThumbError(id: string): void {
+  const tile = tiles.value.find((item) => item.id === id)
+  if (tile === undefined) return
+  if (tile.thumbUrl.startsWith('blob:')) URL.revokeObjectURL(tile.thumbUrl)
+  tile.thumbUrl = ''
+  tile.thumbBlob = undefined
+  tile.thumbFailed = true
+}
+
+// retryThumb 让网格里的失败占位重新生成一次。
+function retryThumb(id: string): void {
+  const tile = tiles.value.find((item) => item.id === id)
+  if (tile === undefined || tile.missingSource === true) return
+  tile.thumbFailed = false
+  queueLocalThumb(tile)
+}
+
+// submitText 按场景给出主按钮文案：编辑原图集保存修改，新建任务提交发布。
+const submitText = computed(() => {
+  if (editMode.value) return editPublished.value ? '保存并发布修改' : '保存修改'
+  if (postId.value > 0) return '继续上传'
+  return primaryLabel.value
+})
+
 onBeforeUnmount(() => {
-  handoffSeq += 1
+  importSeq += 1
+  if (importTimer !== undefined) window.clearTimeout(importTimer)
+  endSubmitGuard()
   window.removeEventListener('keydown', onPreviewKeydown)
   stopPolling()
   closePreview()
@@ -1698,12 +2371,36 @@ onBeforeUnmount(() => {
   <div class="min-h-full">
     <AppHeader />
 
-    <main class="mx-auto w-full max-w-[1120px] px-5 py-6">
+    <main class="mx-auto w-full max-w-[1120px] px-5 pb-24 pt-6 lg:pb-6">
       <p v-if="message" class="mb-4 rounded-2xl bg-surface px-3.5 py-2.5 text-sm text-muted shadow-[0_1px_0_0_rgba(27,26,23,0.05)]" role="status">
         {{ message }}
       </p>
 
-      <div v-if="tiles.length === 0 && serverProgress" class="mx-auto mb-4 w-full max-w-[720px]">
+      <div v-if="editMode" class="mb-4 flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          class="inline-flex h-10 items-center gap-1.5 rounded-xl px-2.5 text-sm text-muted transition hover:bg-canvas hover:text-ink"
+          @click="leaveEdit"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="h-4 w-4" aria-hidden="true">
+            <path d="M15 6l-6 6 6 6" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          返回图集
+        </button>
+        <div class="min-w-0">
+          <h1 class="truncate text-lg font-semibold">{{ editDetail?.title ?? '修改图集' }}</h1>
+          <p class="mt-0.5 text-xs text-muted">
+            <template v-if="editDetail?.publish_state === 'published'">修改期间访客继续看到当前公开版本，保存并发布后才会切换，首页链接保持不变。</template>
+            <template v-else>修改保存后立即生效；图集保持私有，不会自动公开。</template>
+          </p>
+        </div>
+      </div>
+
+      <div v-if="editMode && editLoading" class="rounded-2xl border border-line bg-surface px-6 py-16 text-center text-sm text-muted">
+        正在读取图集与待提交版本…
+      </div>
+
+      <div v-else-if="tiles.length === 0 && serverProgress" class="mx-auto mb-4 w-full max-w-[720px]">
         <TaskProgressCard
           :stages="stages"
           :progress="serverProgress"
@@ -1718,7 +2415,7 @@ onBeforeUnmount(() => {
         />
       </div>
 
-      <div v-if="tiles.length === 0" class="mx-auto w-full max-w-[720px]">
+      <div v-if="tiles.length === 0 && !editMode" class="mx-auto w-full max-w-[720px]">
         <DropZone :disabled="!ready || working || locked" @zip="onZip" @images="onImages" @error="pushError">
           <ModeSwitch layout="stack" :mode="mode" :auto-compress="autoCompress" :disabled="!ready || locked" @select="setMode" @toggle-compress="onAutoCompress" />
         </DropZone>
@@ -1726,11 +2423,19 @@ onBeforeUnmount(() => {
         <p v-else-if="working" class="mt-3 text-center text-sm text-muted">正在解压压缩包…</p>
       </div>
 
-      <template v-else>
-        <div class="lg:grid lg:grid-cols-[minmax(0,1fr)_300px] lg:items-start lg:gap-5">
+      <p v-if="editMode && !editLoading && tiles.length === 0" class="mx-auto max-w-[720px] rounded-2xl bg-surface px-5 py-10 text-center text-sm text-muted">
+        这条图集还没有可编辑的媒体。可返回图集页补充，或结束当前任务后重新导入。
+      </p>
+
+      <template v-if="tiles.length > 0 && !importOpen">
+        <p v-if="editMissing" class="mb-4 rounded-2xl bg-warn-soft px-3.5 py-2.5 text-sm text-warn" role="alert">
+          有条目只剩服务端记录、缺少本地原件，无法补传。请移除这些条目，或返回图集页重新导入同一批文件。
+        </p>
+
+        <div class="grid gap-5 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start">
           <div class="min-w-0 space-y-4">
             <TaskProgressCard
-              v-if="showStages"
+              v-if="showStages && !editMode"
               :stages="stages"
               :progress="serverProgress"
               :retrying="retrying"
@@ -1743,20 +2448,10 @@ onBeforeUnmount(() => {
               @stop="runControl('stop')"
             />
 
-            <MetaPanel
-              class="lg:hidden"
-              v-model="draft"
-              :meta-text="metaText"
-              :meta-source="metaSource"
-              :parse-default="metaParseMode"
-              :disabled="locked"
-              @error="pushError"
-            />
-
             <div class="flex flex-wrap items-end justify-between gap-3">
               <div class="min-w-0">
                 <h2 class="text-base font-semibold tracking-tight">已选媒体</h2>
-                <p class="mt-1 text-xs text-muted">拖拽或用箭头调整顺序，序号即上传顺序，点选封面用于列表展示。</p>
+                <p class="mt-1 text-xs text-muted">拖拽或用箭头调整顺序，序号即展示顺序，点选封面用于列表展示。</p>
               </div>
               <div class="flex flex-wrap items-center gap-2">
                 <span class="tnum text-xs text-muted">{{ imageCount }} 项 · {{ formatBytes(totalSize) }}</span>
@@ -1769,42 +2464,13 @@ onBeforeUnmount(() => {
                   按文件名排序
                 </button>
                 <button
-                  v-if="!locked"
+                  v-if="!locked && !editMode"
                   type="button"
                   class="inline-flex h-11 items-center rounded-xl border border-line px-3.5 text-xs font-medium text-muted transition hover:border-ink/25 hover:bg-canvas hover:text-ink"
                   @click="clearAll"
                 >
                   清空
                 </button>
-              </div>
-            </div>
-
-            <div class="rounded-2xl bg-surface px-3 py-3 shadow-[0_1px_0_0_rgba(27,26,23,0.05)] lg:hidden">
-              <ModeSwitch :mode="mode" :auto-compress="autoCompress" :disabled="!ready || locked" @select="setMode" @toggle-compress="onAutoCompress" />
-              <div class="mt-3 border-t border-line pt-3">
-                <p class="text-xs font-medium text-muted">发布方式</p>
-                <div class="mt-1.5 grid grid-cols-2 gap-1.5" role="group" aria-label="发布方式">
-                  <button
-                    type="button"
-                    class="h-10 rounded-lg border px-2 text-xs font-medium transition"
-                    :class="publishAuto ? 'border-brand bg-brand-soft text-ink' : 'border-line bg-surface text-muted hover:bg-canvas'"
-                    :aria-pressed="publishAuto"
-                    :disabled="postId > 0 || submitting"
-                    @click="publishAuto = true"
-                  >
-                    上传后自动发布
-                  </button>
-                  <button
-                    type="button"
-                    class="h-10 rounded-lg border px-2 text-xs font-medium transition"
-                    :class="!publishAuto ? 'border-brand bg-brand-soft text-ink' : 'border-line bg-surface text-muted hover:bg-canvas'"
-                    :aria-pressed="!publishAuto"
-                    :disabled="postId > 0 || submitting"
-                    @click="publishAuto = false"
-                  >
-                    仅存图集
-                  </button>
-                </div>
               </div>
             </div>
 
@@ -1821,18 +2487,19 @@ onBeforeUnmount(() => {
               @remove="onRemove"
               @select-cover="onSelectCover"
               @preview="openPreview"
+              @retry-thumb="retryThumb"
+              @thumb-error="onThumbError"
             />
 
             <DropZone compact :disabled="working || locked" @zip="onZip" @images="onImages" @error="pushError" />
           </div>
 
-          <aside class="hidden lg:sticky lg:top-[76px] lg:block">
+          <aside class="min-w-0 lg:sticky lg:top-[76px]">
             <div class="space-y-3">
-              <section class="rounded-2xl bg-surface p-3.5 shadow-[0_1px_0_0_rgba(27,26,23,0.05)]">
-                <p class="text-xs font-medium text-muted">封面缩略图</p>
+              <section class="flex items-center gap-3 rounded-2xl bg-surface p-3 shadow-[0_1px_0_0_rgba(27,26,23,0.05)]">
                 <button
                   type="button"
-                  class="mt-2 block aspect-[4/3] w-full overflow-hidden rounded bg-canvas"
+                  class="relative block h-14 w-20 shrink-0 overflow-hidden rounded-lg bg-canvas"
                   :aria-label="coverBlurred ? '点按揭开封面预览' : '封面缩略图'"
                   @click="coverRevealed = coverBlurred"
                 >
@@ -1843,40 +2510,31 @@ onBeforeUnmount(() => {
                     class="h-full w-full object-cover transition-[filter] duration-200"
                     :class="coverBlurred ? 'blur-lg' : ''"
                   />
-                  <span v-else class="flex h-full items-center justify-center text-xs text-muted">生成中…</span>
+                  <span v-else class="flex h-full items-center justify-center text-[11px] text-muted">生成中…</span>
                 </button>
-                <p v-if="coverBlurred" class="mt-1 text-[11px] text-muted">防社死模糊已开启，点按封面可临时揭开。</p>
-                <dl class="tnum mt-3 space-y-1 text-xs text-muted">
-                  <div class="flex justify-between gap-2">
-                    <dt>宽度</dt>
-                    <dd>400px WebP</dd>
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-baseline justify-between gap-2">
+                    <p class="text-xs font-medium text-muted">封面</p>
+                    <p class="tnum text-[11px] text-muted">{{ coverBytes > 0 ? formatBytes(coverBytes) : '400px WebP' }}</p>
                   </div>
-                  <div class="flex justify-between gap-2">
-                    <dt>体积</dt>
-                    <dd>{{ coverBytes > 0 ? formatBytes(coverBytes) : '—' }}</dd>
-                  </div>
-                  <div class="flex justify-between gap-2">
-                    <dt>封面文件</dt>
-                    <dd class="max-w-[62%] truncate" :title="coverTile?.name">{{ coverTile?.name ?? '—' }}</dd>
-                  </div>
-                </dl>
+                  <p class="mt-0.5 truncate text-sm font-medium" :title="coverTile?.name">{{ coverTile?.name ?? '—' }}</p>
+                  <p v-if="coverBlurred" class="mt-0.5 text-[11px] text-muted">防社死模糊已开启，点按封面可临时揭开。</p>
+                </div>
               </section>
 
-              <section class="rounded-2xl bg-surface p-3.5 shadow-[0_1px_0_0_rgba(27,26,23,0.05)]">
-                <MetaPanel
-                  v-model="draft"
-                  :meta-text="metaText"
-                  :meta-source="metaSource"
-                  :parse-default="metaParseMode"
-                  :disabled="locked"
-                  @error="pushError"
-                />
-              </section>
+              <MetaPanel
+                v-model="draft"
+                :meta-text="metaText"
+                :meta-source="metaSource"
+                :parse-default="metaParseMode"
+                :disabled="locked"
+                @error="pushError"
+              />
 
               <section class="rounded-2xl bg-surface p-3.5 shadow-[0_1px_0_0_rgba(27,26,23,0.05)]">
                 <ModeSwitch :mode="mode" :auto-compress="autoCompress" :disabled="!ready || locked" @select="setMode" @toggle-compress="onAutoCompress" />
 
-                <div class="mt-3 border-t border-line pt-3">
+                <div v-if="!editMode || newDraft" class="mt-3 border-t border-line pt-3">
                   <p class="text-xs font-medium text-muted">发布方式</p>
                   <div class="mt-1.5 grid grid-cols-2 gap-1.5" role="group" aria-label="发布方式">
                     <button
@@ -1905,10 +2563,11 @@ onBeforeUnmount(() => {
 
                 <div class="mt-3 border-t border-line pt-3">
                   <p class="tnum text-sm font-medium">
-                    <template v-if="postId > 0">已提交 {{ uploadedCount }} / {{ imageCount }} 张</template>
+                    <template v-if="editMode">共 {{ imageCount }} 项 · {{ formatBytes(totalSize) }}</template>
+                    <template v-else-if="postId > 0">已提交 {{ uploadedCount }} / {{ imageCount }} 张</template>
                     <template v-else>共 {{ imageCount }} 张 · {{ formatBytes(totalSize) }}</template>
                   </p>
-                  <p v-if="progressText" class="mt-1 text-xs leading-relaxed text-muted">{{ progressText }}</p>
+                  <p v-if="!editMode && progressText" class="mt-1 text-xs leading-relaxed text-muted">{{ progressText }}</p>
                   <p v-else class="mt-1 text-xs leading-relaxed text-muted">封面 {{ coverTile?.name ?? '—' }}</p>
                 </div>
 
@@ -1919,18 +2578,19 @@ onBeforeUnmount(() => {
                     :disabled="busy || working || tiles.length === 0"
                     @click="submitFromWorkbench"
                   >
-                    {{ postId > 0 ? '继续上传' : primaryLabel }}
+                    {{ submitText }}
                   </button>
                   <button
+                    v-if="editMode"
                     type="button"
-                    class="h-9 w-full rounded-xl px-3 text-xs font-medium text-muted transition hover:bg-canvas hover:text-ink disabled:opacity-50"
-                    :disabled="busy || working || tiles.length === 0"
-                    @click="goDraft"
+                    class="h-10 w-full rounded-xl px-3 text-xs font-medium text-muted transition hover:bg-canvas hover:text-ink disabled:opacity-50"
+                    :disabled="busy || working"
+                    @click="leaveEdit"
                   >
-                    继续编辑（草稿页）
+                    取消修改并返回
                   </button>
                   <button
-                    v-if="finished"
+                    v-if="!editMode && finished"
                     type="button"
                     class="h-11 w-full rounded-xl px-3 text-sm font-medium text-muted transition hover:bg-canvas hover:text-ink"
                     @click="clearAll"
@@ -1938,7 +2598,7 @@ onBeforeUnmount(() => {
                     再发一组
                   </button>
                   <button
-                    v-else-if="phase === 'failed' || phase === 'queued'"
+                    v-else-if="!editMode && (phase === 'failed' || phase === 'queued')"
                     type="button"
                     class="h-11 w-full rounded-xl px-3 text-sm font-medium text-muted transition hover:bg-canvas hover:text-ink disabled:opacity-50"
                     :disabled="busy || working"
@@ -1956,13 +2616,22 @@ onBeforeUnmount(() => {
           <div class="flex items-center gap-3">
             <div class="min-w-0 flex-1">
               <p class="tnum truncate text-sm font-medium">
-                <template v-if="postId > 0">已提交 {{ uploadedCount }} / {{ imageCount }}</template>
+                <template v-if="editMode">共 {{ imageCount }} 项</template>
+                <template v-else-if="postId > 0">已提交 {{ uploadedCount }} / {{ imageCount }}</template>
                 <template v-else>{{ imageCount }} 张 · {{ formatBytes(totalSize) }}</template>
               </p>
-              <p class="truncate text-xs text-muted">{{ progressText !== '' ? progressText : '封面 ' + (coverTile?.name ?? '—') }}</p>
+              <p class="truncate text-xs text-muted">{{ !editMode && progressText !== '' ? progressText : '封面 ' + (coverTile?.name ?? '—') }}</p>
             </div>
             <button
-              v-if="finished"
+              v-if="editMode"
+              type="button"
+              class="h-11 shrink-0 rounded-xl px-3.5 text-sm font-medium text-muted transition hover:bg-canvas hover:text-ink"
+              @click="leaveEdit"
+            >
+              返回
+            </button>
+            <button
+              v-else-if="finished"
               type="button"
               class="h-11 shrink-0 rounded-xl px-3.5 text-sm font-medium text-muted transition hover:bg-canvas hover:text-ink"
               @click="clearAll"
@@ -1984,19 +2653,38 @@ onBeforeUnmount(() => {
               :disabled="busy || working || tiles.length === 0"
               @click="submitFromWorkbench"
             >
-              {{ postId > 0 ? '继续上传' : primaryLabel }}
-            </button>
-            <button
-              type="button"
-              class="h-9 shrink-0 rounded-xl px-2 text-xs font-medium text-muted transition hover:bg-canvas hover:text-ink disabled:opacity-50"
-              :disabled="busy || working || tiles.length === 0"
-              @click="goDraft"
-            >
-              编辑
+              {{ submitText }}
             </button>
           </div>
         </div>
       </template>
+
+      <ThumbProgressDialog
+        :open="importOpen"
+        :phase="importPhase"
+        :total="importTotal"
+        :done="importDone"
+        :failures="importFailures"
+        :problems="importProblems"
+        @retry="retryImportFailures"
+        @remove-failed="removeImportFailures"
+        @cancel="cancelImport"
+      />
+
+      <TaskProgressDialog
+        :open="submitOpen"
+        :state="submitState"
+        :phase="submitPhase"
+        :note="submitNote"
+        :percent="submitPercent"
+        :stages="stages"
+        :progress="serverProgress"
+        :can-pause="submitCanPause"
+        :control-busy="controlBusy"
+        @pause="runControl('pause')"
+        @resume="runControl('resume')"
+        @close="submitOpen = false"
+      />
 
       <!-- 视频预览：点击才创建对象 URL，关闭与离开页面都会释放。 -->
       <div

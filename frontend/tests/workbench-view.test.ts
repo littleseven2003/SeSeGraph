@@ -7,30 +7,31 @@ const source = readFileSync(new URL('../src/views/WorkbenchView.vue', import.met
 test('四阶段进度卡不依赖已选图片，刷新后可继续发布或重试', () => {
   assert.ok(source.indexOf('<TaskProgressCard') > 0, '缺少四阶段进度卡')
   // 有图时是左栏第一块，没图时在空态上方单独渲染：两种状态下都能继续发布或重试。
-  assert.ok(source.includes('v-if="tiles.length === 0 && serverProgress"'), '无图任务也要能看进度与控制')
+  assert.ok(source.includes('tiles.length === 0 && serverProgress'), '无图任务也要能看进度与控制')
   assert.ok(source.includes('已选媒体'), '图片区标题与左栏顺序一致')
-  assert.ok(source.includes('v-if="showStages"'), '未开始时进度卡不占高度')
+  assert.ok(source.includes('v-if="showStages && !editMode"'), '未开始时进度卡不占高度，编辑原图集时也不占左栏')
   assert.ok(
     source.includes("serverProgress.value !== null || phase.value !== 'idle' || submitting.value || compressDone.value !== null"),
     '压缩或提交开始后才展示进度卡',
   )
   const leftColumn = source.indexOf('<div class="min-w-0 space-y-4">')
   const card = source.indexOf('<TaskProgressCard', leftColumn)
-  const meta = source.indexOf('<MetaPanel', leftColumn)
   const images = source.indexOf('已选媒体', leftColumn)
-  assert.ok(card > leftColumn && card < meta, '进度卡排在元信息之前')
-  assert.ok(meta < images, '元信息排在图片之前')
+  assert.ok(card > leftColumn && card < images, '进度卡排在媒体之前')
 })
 
-test('元信息与发布配置都收进右栏，手机顺排在媒体区下方', () => {
-  const aside = source.indexOf('<aside class="hidden lg:sticky')
-  assert.ok(aside > 0, '桌面右栏存在')
-  const asideMeta = source.indexOf('<MetaPanel', aside)
-  assert.ok(asideMeta > 0, '右栏包含元信息面板')
-  assert.ok(source.includes('class="lg:hidden"\n              v-model="draft"'), '左栏元信息在桌面隐藏')
+test('左媒体右表单：表单只出现一次，390px 顺排在媒体之后', () => {
+  const aside = source.indexOf('<aside class="min-w-0 lg:sticky')
+  assert.ok(aside > 0, '右栏在窄屏也参与顺排')
+  assert.ok(source.indexOf('<MetaPanel', aside) > 0, '右栏包含元信息面板')
+  // rc4 合并成一份表单：不再在左栏渲染第二份 MetaPanel 或第二份画质开关。
+  assert.equal(source.indexOf('class="lg:hidden"'), -1, '不再有左栏隐藏副本')
+  assert.equal((source.match(/<MetaPanel/g) ?? []).length, 1, '元信息表单只渲染一次')
+  assert.ok(source.includes('lg:grid-cols-[minmax(0,1fr)_340px]'), '宽屏左媒体右表单')
   assert.ok(source.includes('aria-label="发布方式"'), '发布方式可切换')
   assert.ok(source.includes('上传后自动发布') && source.includes('仅存图集'), '两种发布方式文案')
-  assert.ok(source.includes("postId > 0 ? '继续上传' : primaryLabel"), '已建任务显示继续上传')
+  assert.ok(source.includes('{{ submitText }}'), '主按钮文案随场景切换')
+  assert.ok(source.indexOf('已选媒体') < source.indexOf('<aside'), 'DOM 顺序：媒体在前、表单在后')
   const mobileBar = source.indexOf('sticky bottom-0 z-30')
   assert.ok(source.indexOf('@click="submitFromWorkbench"', mobileBar) > 0, '手机底栏也是一键提交')
 })
@@ -81,34 +82,37 @@ test('新建图集默认干净新建态，只在显式续传时加载任务', ()
 test('空态不显示数量与清空，续传提示已移到任务页', () => {
   assert.equal(source.includes('mb-3 flex items-center justify-end gap-2'), false, '空态顶部不再留孤立工具栏')
   assert.equal(source.includes('前往续传'), false, '续传入口集中在任务页，导入页不再提示')
-  const empty = source.indexOf('v-if="tiles.length === 0" class="mx-auto w-full max-w-[720px]"')
+  const empty = source.indexOf('v-if="tiles.length === 0 && !editMode" class="mx-auto w-full max-w-[720px]"')
   assert.ok(empty > 0, '空态仍有拖放区')
   // 数量与清空收进「已选媒体」标题行，清空是紧凑动作。
-  const media = source.indexOf('已选媒体')
+  const media = source.indexOf('<h2 class="text-base font-semibold tracking-tight">已选媒体</h2>')
   const count = source.indexOf('{{ imageCount }} 项 · {{ formatBytes(totalSize) }}', media)
   const clear = source.indexOf('清空', media)
   assert.ok(count > media && clear > count, '标题行右侧依次是数量与清空')
   assert.ok(source.slice(clear - 260, clear).includes('rounded-xl'), '清空按钮收敛为 12px 圆角的次级动作')
 })
 
-test('导入完成后建立私有草稿并进入详情编辑', () => {
-  assert.ok(source.includes('const draftImages = tiles.value.map'), '把小图与文件引用交给草稿')
-  assert.ok(source.includes('startDraft(draftImages)'), '写入草稿 store')
-  // 交接原始文件：草稿页按最终画质决定上传哪份，切回原图不会被已压缩件顶替。
-  assert.ok(source.includes('const source = tile.sourceBlob ?? tile.blob'), '交接原始文件而不是已压缩件')
-  assert.ok(source.includes('size: tile.sourceSize ?? tile.size'), '交接原始体积')
-  // 先建立私有草稿（允许空标题），同一标签页进入 /posts/:id 编辑与提交。
-  assert.ok(source.includes('draft: true'), '以私有草稿建帖')
-  assert.ok(source.includes('draftState.postId = created.id'), '草稿绑定新建的私有帖')
-  assert.ok(source.includes('void router.push(`/posts/${String(created.id)}`)'), '进入 /posts/:id 唯一详情页')
-  // 主按钮改为工作台内一键提交；草稿页降级为次级入口。
+test('导入先生成缩略图，全部就绪才进入工作台编辑', () => {
+  const dialog = readFileSync(new URL('../src/components/workbench/ThumbProgressDialog.vue', import.meta.url), 'utf8')
+  assert.ok(source.includes('<ThumbProgressDialog'), '导入弹窗接入工作台')
+  assert.ok(source.includes('function beginImport()'), '打开导入弹窗并记录原画布')
+  assert.ok(source.includes('async function runThumbGate('), '清单确定后等待小图全部结束')
+  assert.ok(source.includes("importPhase.value = 'failed'"), '失败项进入待处置状态')
+  assert.ok(source.includes('function retryImportFailures('), '失败项可重试')
+  assert.ok(source.includes('function removeImportFailures('), '失败项可移除后继续')
+  assert.ok(source.includes('function cancelImport('), '取消后作废本批并恢复原画布')
+  assert.ok(source.includes('@retry-thumb="retryThumb"'), '网格失败占位可重试')
+  assert.ok(dialog.includes('正在生成缩略图'), '弹窗标题')
+  assert.ok(dialog.includes('{{ done }} / {{ total }}'), '进度计数 X/N')
+  assert.ok(dialog.includes('h-2 overflow-hidden rounded-full bg-line/60'), '进度条轨道')
+  assert.ok(dialog.includes('rounded-full bg-brand'), '进度条填充')
+
+  assert.ok(dialog.includes('max-w-[420px] rounded-2xl'), '卡片尺寸与圆角')
+  assert.equal(dialog.includes('aria-label="关闭"'), false, '弹窗没有关闭按钮')
+  // 导入后直接留在工作台编辑，不再先建私有草稿跳详情页。
+  assert.equal(source.includes('startDraft('), false, '不再交接草稿页')
   assert.ok(source.includes('@click="submitFromWorkbench"'), '导入页主按钮一键提交')
-  assert.ok(source.includes("publishAuto.value ? '上传并发布' : '仅存图'"), '主按钮文案随发布方式切换')
   assert.ok(source.includes("await publish(publishAuto.value ? 'auto' : 'manual')"), '提交按所选发布方式传意图')
-  assert.ok(source.includes('@click="goDraft"'), '继续编辑保留为次级入口')
-  assert.equal(source.includes('仅存图（稍后手动发布）'), false, '导入页不再提供仅存图')
-  assert.equal(source.includes('{{ submitLabel }}'), false, '导入页不再渲染提交按钮')
-  assert.equal(source.includes("publish(newDraft ? 'auto' : 'manual')"), false, '提交入口已移到草稿页')
 })
 
 test('导入即压缩，提交等同一队列并复用结果', () => {
@@ -270,4 +274,43 @@ test('工作台一键提交路径复用 Telegram photo 尺寸校验', () => {
   assert.ok(submit.includes('photoDimensionProblem('), 'photo 模式复核宽高和与长宽比')
   assert.ok(submit.includes("if (frozenMode === 'photo')"), '只在 photo 模式校验尺寸')
   assert.ok(submit.includes('compressImage(tile.blob, COMPRESS_TARGET_BYTES)'), '尺寸超限自动压缩到合规')
+})
+
+test('提交前先固定任务编号与续传快照，再压缩上传', () => {
+  const publish = source.slice(source.indexOf('async function publish('), source.indexOf('async function runUpload'))
+  const task = publish.indexOf('await ensureTask(intent, routeRound)')
+  const compress = publish.indexOf('await compressForSubmit(')
+  assert.ok(task > 0 && compress > task, '任务建好并写入快照后才开始压缩')
+  assert.ok(publish.indexOf('beginSubmitGuard()') < task, '进度弹窗与离页提示先于建任务')
+  assert.ok(publish.indexOf('submitState.value = \'failed\'') > 0, '失败保留可重试的失败态')
+  assert.ok(publish.indexOf('submitState.value = \'done\'') > 0, '入队成功给出可关闭提示')
+  // 快照在 ensureTask 内写入，压缩不会改变续传身份。
+  assert.ok(source.includes('saveTask(storage, next)'), '建任务即写续传快照')
+})
+
+test('任务进度弹窗在压缩/上传中不可关闭，键盘与遮罩都拦截', () => {
+  const dialog = readFileSync(new URL('../src/components/workbench/TaskProgressDialog.vue', import.meta.url), 'utf8')
+  assert.ok(dialog.includes("closable: () => closable.value"), '关闭能力按状态判定')
+  assert.ok(dialog.includes("if (props.state === 'done') return '已进入上传队列'"), '成功态标题')
+  assert.ok(dialog.includes('压缩任务进行中，请勿关闭页面'), '压缩阶段警示')
+  assert.ok(dialog.includes('上传任务进行中，请勿关闭页面'), '上传阶段警示')
+  assert.ok(dialog.includes('可以关闭此页面'), '入队成功提示')
+  assert.ok(dialog.includes('@click.self="closable && emit(\'close\')"'), '遮罩点击仅在可关闭时生效')
+  assert.ok(dialog.includes('bg-ink/55 p-4 backdrop-blur-[2px]'), '遮罩视觉')
+  assert.ok(dialog.includes('max-w-[460px] rounded-2xl'), '弹窗尺寸与圆角')
+  assert.ok(dialog.includes('bg-brand-soft text-brand-strong'), '进行中警示条')
+  assert.ok(dialog.includes('bg-accent-soft text-accent'), '成功态配色')
+  assert.ok(dialog.includes('TaskStageBar'), '四阶段进度条')
+  assert.ok(dialog.includes('@click="emit(\'pause\')"'), '暂停收在弹窗内')
+  assert.ok(dialog.includes('ctrlBusy') === false, '不引入无关状态')
+})
+
+test('编辑原图集时主按钮保存修改，提交走统一编辑链路', () => {
+  assert.ok(source.includes('const submitText = computed('), '主按钮文案按场景切换')
+  assert.ok(source.includes("if (editMode.value) return editPublished.value ? '保存并发布修改' : '保存修改'"), '编辑态文案')
+  const submit = source.slice(source.indexOf('function submitFromWorkbench'), source.indexOf('// 建任务：已存在任务'))
+  assert.ok(submit.includes('await publish(publishAuto.value ?'), '统一走 publish 入口')
+  const publishStart = source.indexOf('async function publish(')
+  const publish = source.slice(publishStart, source.indexOf('async function runUpload'))
+  assert.ok(publish.includes('await submitEdit()'), '编辑原图集交给 submitEdit')
 })

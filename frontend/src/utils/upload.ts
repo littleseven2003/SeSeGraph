@@ -92,9 +92,13 @@ export function planUploadsByKey(progress: ServerProgress, localKeys: readonly s
     return planUploads(progress, localKeys.length)
   }
   const done = new Set<string>()
+  // 服务端行的物理序号可能大于公开版张数（已发布图集追加），上传必须用它而不是本地下标。
+  const orderByKey = new Map<string, number>()
   for (const image of progress.images) {
     const key = image.item_key ?? ''
-    if (key !== '' && DONE_STATUSES.has(image.status)) done.add(key)
+    if (key === '') continue
+    orderByKey.set(key, image.sort_order)
+    if (DONE_STATUSES.has(image.status)) done.add(key)
   }
   const pending: UploadPlan['pending'] = []
   let skipped = 0
@@ -103,7 +107,7 @@ export function planUploadsByKey(progress: ServerProgress, localKeys: readonly s
       skipped += 1
       return
     }
-    pending.push({ index, sortOrder: index + 1 })
+    pending.push({ index, sortOrder: orderByKey.get(key) ?? index + 1 })
   })
   return { plan: { pending, skipped, total: localKeys.length } }
 }

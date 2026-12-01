@@ -33,7 +33,8 @@ test('详情页在草稿绑定时直接渲染既有草稿编辑器', () => {
 
 test('建帖携带有序 item_keys、上传按 item_key、进度回收 key', () => {
   const wb = read('views/WorkbenchView.vue')
-  assert.ok(wb.includes('item_keys: draftImages.map((item) => item.key)'), '草稿建帖带 key 清单')
+  // rc4 起新建图集直接在工作台内编辑，不再先建私有草稿再跳详情页。
+  assert.equal(wb.includes('startDraft(draftImages)'), false, '导入后不再交接草稿页')
   assert.ok(wb.includes('item_keys: tiles.value.map((item) => item.id)'), '一键提交建帖带 key 清单')
   assert.ok(wb.includes('item.tile.id)'), '上传按稳定条目身份')
   const dv = read('views/DraftView.vue')

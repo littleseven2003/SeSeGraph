@@ -51,8 +51,8 @@ async function signOut(): Promise<void> {
     <div class="mx-auto w-full max-w-[1120px] px-4 sm:px-5">
       <div class="flex items-center justify-between gap-2 py-2 sm:py-3">
         <router-link :to="{ name: 'home' }" class="flex min-w-0 items-center gap-2" aria-label="回到图集">
-          <BrandMark :width="108" class="sm:hidden" />
-          <BrandMark :width="124" class="hidden sm:block" />
+          <span class="sm:hidden"><BrandMark :width="108" /></span>
+          <span class="hidden sm:block"><BrandMark :width="124" /></span>
           <span class="hidden h-4 w-px shrink-0 bg-line sm:block" aria-hidden="true"></span>
           <span class="hidden shrink-0 text-xs font-medium tracking-[0.04em] text-muted sm:inline">SeSe图册</span>
         </router-link>

@@ -16,6 +16,7 @@ const router = createRouter({
     { path: '/login', name: 'login', component: LoginView },
     { path: '/setup', name: 'setup', component: SetupView },
     { path: '/posts/:id(\\d+)', name: 'post', component: PostDetailView },
+    { path: '/posts/:id(\\d+)/workbench', name: 'post-workbench', component: WorkbenchView },
     { path: '/workbench', name: 'workbench', component: WorkbenchView },
     { path: '/draft', name: 'draft', component: DraftView },
     { path: '/tasks', name: 'tasks', component: TasksView },

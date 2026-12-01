@@ -99,6 +99,13 @@ test('面向用户的编号与卷号彻底移除，内部标识与标签保留',
   assert.ok(source('components/gallery/TagFilter.vue').includes('#{{ name }}'), '标签仍带 # 前缀')
 })
 
+test('窄屏顶栏只显示一份品牌字标', () => {
+  const header = source('components/AppHeader.vue')
+  assert.ok(header.includes('<span class="sm:hidden"><BrandMark :width="108" /></span>'), '窄屏字标由外层控制显示')
+  assert.ok(header.includes('<span class="hidden sm:block"><BrandMark :width="124" /></span>'), '宽屏字标由外层控制显示')
+  assert.equal(header.includes('<BrandMark :width="108" class="sm:hidden" />'), false, '不再把 display 类直接挂到组件上（会被 inline-flex 覆盖）')
+})
+
 test('顶栏防社死开关收紧尺寸但保留状态与热区', () => {
   const header = source('components/AppHeader.vue')
   assert.ok(header.includes('inline-flex h-11 shrink-0 items-center"'), '外层保留 44px 触控高度')
