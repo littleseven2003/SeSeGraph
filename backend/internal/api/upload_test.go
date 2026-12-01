@@ -468,3 +468,38 @@ func TestUploadLegacyOrderStillBounded(t *testing.T) {
 		t.Fatalf("越界序号状态码 = %d，期望 400，响应: %s", rec.Code, rec.Body.String())
 	}
 }
+
+// TestUploadPausedQueuedAppends 覆盖 Worker 已交还的暂停任务：新增条目可按 key 补传，
+// 不要求任务先恢复运行；未暂停的排队状态仍由列表接口拦截。
+func TestUploadPausedQueuedAppends(t *testing.T) {
+	env := newTestEnv(t, testSetupToken)
+	cookie := env.setup(t)
+	ctx := context.Background()
+	id, err := env.posts.CreateWithImages(ctx, posts.Post{Title: "暂停任务", ImageCount: 1, UploadMode: "photo"}, []string{"k1"})
+	if err != nil {
+		t.Fatalf("建帖失败: %v", err)
+	}
+	if _, err := env.handle.ExecContext(ctx,
+		`UPDATE posts SET status = ?, control_state = ? WHERE id = ?`, posts.StatusQueued, posts.ControlPaused, id); err != nil {
+		t.Fatalf("设置暂停失败: %v", err)
+	}
+	reordered, err := env.posts.ReorderImages(ctx, id, []string{"k1", "k2"}, 1, 0)
+	if err != nil {
+		t.Fatalf("暂停任务应允许重排/新增条目: %v", err)
+	}
+	content := append(append([]byte{}, jpegHeader...), []byte("paused-append")...)
+	path := "/api/posts/" + strconv.Itoa(int(id)) + "/images?sort=2&key=k2&round=" + strconv.Itoa(reordered.UploadRound)
+	rec := env.doRaw(t, http.MethodPost, path, "image/jpeg", content, cookie)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("暂停任务补传状态码 = %d，期望 200，响应: %s", rec.Code, rec.Body.String())
+	}
+	var size int64
+	var status string
+	if err := env.handle.QueryRowContext(ctx,
+		`SELECT file_size, status FROM post_images WHERE post_id = ? AND item_key = 'k2'`, id).Scan(&size, &status); err != nil {
+		t.Fatalf("读取新增条目失败: %v", err)
+	}
+	if size != int64(len(content)) || status != posts.ImageStatusUploaded {
+		t.Fatalf("新增条目 size=%d status=%s", size, status)
+	}
+}

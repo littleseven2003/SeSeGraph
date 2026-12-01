@@ -353,3 +353,16 @@ test('运行态拦截 SPA 路由离开，背景加 inert', () => {
   assert.ok(source.includes('<AppHeader :inert="dialogBlocking" />'), '顶栏在弹窗期间不可交互')
   assert.ok(source.includes('<div :inert="dialogBlocking">'), '页面主体在弹窗期间不可交互')
 })
+
+test('暂停/同步中任务走元信息+重排+补传，不进入已完成图集的版本切换', () => {
+  const submit = source.slice(source.indexOf('async function submitEdit'), source.indexOf('function leaveEdit'))
+  assert.ok(submit.includes("detail.status === 'uploading' || detail.status === 'queued' || detail.status === 'publishing'"), '任务态分支覆盖暂停与同步中')
+  const task = submit.slice(submit.indexOf('if (taskFlow)'), submit.indexOf('} else {', submit.indexOf('if (taskFlow)')))
+  assert.ok(task.includes('await updateDraftMeta('), '任务态保存元信息')
+  assert.ok(task.includes('await reorderImages('), '任务态按 key 重排与增删')
+  assert.ok(task.includes('await uploadNewItems('), '任务态补传缺项')
+  assert.equal(task.includes('saveEditDraft('), false, '不误走待提交版本')
+  assert.equal(task.includes('applyEditDraft('), false, '不误走公开版本切换')
+  assert.ok(task.includes('after.status === \'uploading\' && running'), '只有运行中的上传任务才提交入队')
+  assert.ok(task.includes('任务保持暂停'), '暂停任务保存后保持暂停')
+})

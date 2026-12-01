@@ -2214,7 +2214,25 @@ async function pushEditCover(target: number): Promise<void> {
   await changeCover(target, tile.sortOrder, dataUrl)
 }
 
-// submitEdit 统一保存入口：上传中的草稿走元信息+重排+补传；已完成图集走待提交版本→暂存→补传→应用。
+// draftCoverThumbnail 草稿/暂停任务保存封面：换了封面且本地没有缩略图时，按条目回源生成一份。
+async function draftCoverThumbnail(target: number): Promise<string> {
+  const initial = editInitial.value
+  if (initial === null || initial.coverId === coverId.value) return ''
+  const tile = coverTile.value
+  if (tile === undefined) return ''
+  if (coverDataUrl.value !== '' && coverOwnerId.value === tile.id) return coverDataUrl.value
+  try {
+    const source =
+      tile.stored === true
+        ? await fetchMediaBlob(target, tile.serverOrder ?? tile.sortOrder)
+        : tile.posterBlob ?? tile.blob
+    return (await makeCover(source)).dataUrl
+  } catch {
+    return ''
+  }
+}
+
+// submitEdit 统一保存入口：上传中/暂停中的任务走元信息+重排+补传；已完成图集走待提交版本→暂存→补传→应用。
 async function submitEdit(): Promise<void> {
   const detail = editDetail.value
   if (detail === null) return
@@ -2256,22 +2274,26 @@ async function submitEdit(): Promise<void> {
     if (compression.summary !== '') message.value = compression.summary
     compressDone.value = tiles.value.length
     submitPhase.value = 'uploading'
-    if (detail.status === 'uploading') {
-      const before = await fetchProgress(detail.id)
+    const taskFlow = detail.status === 'uploading' || detail.status === 'queued' || detail.status === 'publishing'
+    if (taskFlow) {
+      let before = await fetchProgress(detail.id)
       if (routeRound !== initSeq) return
       // 在途任务先暂停并等 Worker 交还，避免与重排/补传互相覆盖。
       if (before.control_state === 'running' && (before.status === 'queued' || before.status === 'publishing')) {
         await pauseTask(detail.id)
         if (routeRound !== initSeq) return
-        // 发布中的 Worker 要到下一个检查点才会交还；最多等 15 秒，超时仍按错误提示处理。
+        // 发布中的 Worker 要到下一个检查点才会交还；最多等 15 秒。
         const deadline = Date.now() + 15_000
-        while (before.status === 'publishing' && Date.now() < deadline) {
-          await new Promise((resolve) => setTimeout(resolve, 300))
+        while (Date.now() < deadline) {
           const handedBack = await fetchProgress(detail.id).catch(() => null)
           if (handedBack === null || handedBack.status !== 'publishing') break
+          await new Promise((resolve) => setTimeout(resolve, 300))
           if (routeRound !== initSeq) return
         }
+        before = await fetchProgress(detail.id)
+        if (routeRound !== initSeq) return
       }
+      if (before.status === 'publishing') throw new Error('任务仍在同步，请稍后再保存修改')
       await updateDraftMeta(detail.id, {
         title: draft.value.title.trim(),
         description: draft.value.description,
@@ -2279,7 +2301,7 @@ async function submitEdit(): Promise<void> {
         upload_mode: mode.value,
         tags: draft.value.tags,
         cover_sort_order: coverOrder,
-        cover_thumbnail: coverDataUrl.value,
+        cover_thumbnail: await draftCoverThumbnail(detail.id),
       })
       if (routeRound !== initSeq) return
       await reorderImages(detail.id, keys, coverOrder, before.upload_round)
@@ -2290,13 +2312,17 @@ async function submitEdit(): Promise<void> {
       await uploadNewItems(detail.id, current, current.upload_round, routeRound)
       if (routeRound !== initSeq) return
       const after = await fetchProgress(detail.id)
-      if (after.status === 'uploading') {
+      const running = after.control_state === 'running'
+      // 暂停中的任务保存后仍保持暂停：恢复任务时由 Worker 补齐后续阶段，不在这里强行入队。
+      if (after.status === 'uploading' && running) {
         // 续传沿用画集原来的发布意图：编辑页不再让用户重选，避免仅存图的图集被顺手公开。
         const intent = (before.publish_intent ?? '') === 'auto' ? 'auto' : ''
         await commitPost(detail.id, intent, after.upload_round)
       }
       submitState.value = 'done'
-      submitNote.value = '草稿修改已保存；继续上传只会补未完成的项。'
+      submitNote.value = running
+        ? '修改已保存；继续上传只会补未完成的项。'
+        : '修改已保存，任务保持暂停；到任务页继续后会补齐后续阶段。'
     } else {
       await saveEditDraft(detail.id, {
         title: draft.value.title.trim(),

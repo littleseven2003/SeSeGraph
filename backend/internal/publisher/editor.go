@@ -38,7 +38,7 @@ type Editor struct {
 	repo      *posts.Repository
 	pages     func(ctx context.Context) (PageAPI, error)
 	publicURL string
-	mu sync.Mutex
+	mu        sync.Mutex
 	// 按图集维度加锁：同一图集串行、不同图集可并行；无图集编号的操作仍用全局 mu。
 	locksMu   sync.Mutex
 	postLocks map[int64]*sync.Mutex
@@ -301,6 +301,10 @@ func (e *Editor) Republish(ctx context.Context, postID int64) error {
 	success := false
 	defer func() {
 		_ = e.repo.FinishRepublish(context.Background(), postID, success)
+		if !success {
+			// 失败时保留快照并写可持久读取的失败原因，返回详情页/刷新后仍能看到恢复入口。
+			_ = e.repo.MarkRepublishFailed(context.Background(), postID, "发布修改失败，请重试或恢复上一版")
+		}
 	}()
 
 	// 先确定每个新页面路径：能复用的沿用旧路径（含首页），不足的补建。

@@ -94,12 +94,15 @@ func uploadImageHandler(deps Deps, limiter *uploadLimiter) gin.HandlerFunc {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "读取帖子失败"})
 			return
 		}
+		// 已暂停且仍在排队（或已交还）的任务允许补齐新增条目：Worker 不在运行，
+		// 由用户恢复任务后再由 Worker 处理其余阶段。发布中（publishing）仍拒绝。
+		pausedQueued := post.Status == posts.StatusQueued && post.ControlState == posts.ControlPaused
 		// 完成态的已发布图集允许把暂存的新媒体 pending 行补传（发布修改存齐阶段）；具体行级限制在 AttachImage 内。
-		if post.Status != posts.StatusUploading && post.Status != posts.StatusCompleted {
+		if post.Status != posts.StatusUploading && post.Status != posts.StatusCompleted && !pausedQueued {
 			c.JSON(http.StatusConflict, gin.H{"error": "当前状态不允许继续上传"})
 			return
 		}
-		if post.ControlState != "" && post.ControlState != posts.ControlRunning {
+		if post.ControlState != "" && post.ControlState != posts.ControlRunning && !pausedQueued {
 			c.JSON(http.StatusConflict, gin.H{"error": "任务已暂停或停止，不能继续上传"})
 			return
 		}

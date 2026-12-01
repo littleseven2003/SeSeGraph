@@ -491,6 +491,8 @@ async function reloadProgress(): Promise<void> {
   const result = await fetchProgress(batch.postId).catch(() => null)
   if (!batchCurrent(batch)) return
   progress.value = result
+  // 发布修改失败由服务端持久化在 publish_error；轮询读到后同样开放恢复入口。
+  if ((result?.publish_error ?? '').trim() !== '') canRestore.value = true
   syncPolling()
 }
 

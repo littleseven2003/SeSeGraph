@@ -984,3 +984,90 @@ func TestApplyEditDraftAppendsWithoutRetransmitting(t *testing.T) {
 		t.Fatalf("恢复后封面缩略图 = %q，期望回到上一版", coverThumb)
 	}
 }
+
+// TestUpdateDraftMetaAllowsPausedQueued 覆盖 Worker 已交还的暂停任务：元信息可保存，
+// 未暂停的排队任务仍拒绝，避免与 Worker 领取竞争。
+func TestUpdateDraftMetaAllowsPausedQueued(t *testing.T) {
+	repo := newTestRepository(t)
+	ctx := context.Background()
+	id, err := repo.CreateWithImages(ctx, Post{Title: "暂停草稿", ImageCount: 1, UploadMode: "photo"}, []string{"k1"})
+	if err != nil {
+		t.Fatalf("建帖失败: %v", err)
+	}
+	if _, err := repo.handle.ExecContext(ctx,
+		`UPDATE posts SET status = ?, control_state = ? WHERE id = ?`, StatusQueued, ControlPaused, id); err != nil {
+		t.Fatalf("设置暂停状态失败: %v", err)
+	}
+	if err := repo.UpdateDraftMeta(ctx, id, "暂停后标题", "说明", "作者", "photo", []string{"标签"}, 1); err != nil {
+		t.Fatalf("暂停任务应允许保存元信息: %v", err)
+	}
+	var title string
+	if err := repo.handle.QueryRowContext(ctx, `SELECT title FROM posts WHERE id = ?`, id).Scan(&title); err != nil || title != "暂停后标题" {
+		t.Fatalf("标题未写入: %q err=%v", title, err)
+	}
+	if _, err := repo.handle.ExecContext(ctx, `UPDATE posts SET control_state = ? WHERE id = ?`, ControlRunning, id); err != nil {
+		t.Fatalf("恢复运行状态失败: %v", err)
+	}
+	if err := repo.UpdateDraftMeta(ctx, id, "运行中标题", "", "", "photo", nil, 1); !errors.Is(err, ErrNotUploading) {
+		t.Fatalf("未暂停的排队任务应拒绝，实得 %v", err)
+	}
+}
+
+// TestMarkRepublishFailedKeepsPublishedState 确认发布修改失败只写可读原因，不改变公开状态，
+// 且没有快照时不写，避免详情页出现无法执行的恢复入口；同步成功会清掉失败原因。
+func TestMarkRepublishFailedKeepsPublishedState(t *testing.T) {
+	repo := newTestRepository(t)
+	ctx := context.Background()
+	id, err := repo.CreateWithImages(ctx, Post{Title: "已发布", ImageCount: 1, UploadMode: "photo", Status: StatusCompleted}, []string{"k1"})
+	if err != nil {
+		t.Fatalf("建帖失败: %v", err)
+	}
+	if _, err := repo.handle.ExecContext(ctx,
+		`UPDATE posts SET publish_state = ?, is_public = 1 WHERE id = ?`, PublishPublished, id); err != nil {
+		t.Fatalf("设置发布状态失败: %v", err)
+	}
+	if err := repo.MarkRepublishFailed(ctx, id, "失败原因"); err != nil {
+		t.Fatalf("记录失败出错: %v", err)
+	}
+	var note string
+	_ = repo.handle.QueryRowContext(ctx, `SELECT COALESCE(publish_error,'') FROM posts WHERE id = ?`, id).Scan(&note)
+	if note != "" {
+		t.Fatalf("没有快照时不应写失败原因，实得 %q", note)
+	}
+	if _, err := repo.handle.ExecContext(ctx, `UPDATE posts SET publish_snapshot_paths = '["/a"]' WHERE id = ?`, id); err != nil {
+		t.Fatalf("写快照失败: %v", err)
+	}
+	if err := repo.MarkRepublishFailed(ctx, id, "失败原因"); err != nil {
+		t.Fatalf("记录失败出错: %v", err)
+	}
+	var state string
+	_ = repo.handle.QueryRowContext(ctx, `SELECT COALESCE(publish_state,''), COALESCE(publish_error,'') FROM posts WHERE id = ?`, id).Scan(&state, &note)
+	if state != PublishPublished || note != "失败原因" {
+		t.Fatalf("失败后 state=%q note=%q，期望保持 published 并写入原因", state, note)
+	}
+	if err := repo.FinishRepublish(ctx, id, true); err != nil {
+		t.Fatalf("结束发布失败: %v", err)
+	}
+	_ = repo.handle.QueryRowContext(ctx, `SELECT COALESCE(publish_error,'') FROM posts WHERE id = ?`, id).Scan(&note)
+	if note != "" {
+		t.Fatalf("同步成功后应清掉失败原因，实得 %q", note)
+	}
+}
+
+// TestPublishSnapshotCoverPathReadsMeta 确认快照封面路径可读，供换封面时避免删除仍被引用的文件。
+func TestPublishSnapshotCoverPathReadsMeta(t *testing.T) {
+	repo := newTestRepository(t)
+	ctx := context.Background()
+	id, err := repo.CreateWithImages(ctx, Post{Title: "封面", ImageCount: 1, UploadMode: "photo"}, []string{"k1"})
+	if err != nil {
+		t.Fatalf("建帖失败: %v", err)
+	}
+	if _, err := repo.handle.ExecContext(ctx,
+		`UPDATE posts SET publish_snapshot_meta = '{"cover_thumb_path":"covers/old.webp"}' WHERE id = ?`, id); err != nil {
+		t.Fatalf("写快照失败: %v", err)
+	}
+	path, err := repo.PublishSnapshotCoverPath(ctx, id)
+	if err != nil || path != "covers/old.webp" {
+		t.Fatalf("读取快照封面 = %q err=%v", path, err)
+	}
+}

@@ -121,7 +121,14 @@ func changeCoverHandler(deps Deps) gin.HandlerFunc {
 			return
 		}
 		if newFile != "" && post.CoverThumbPath != "" && post.CoverThumbPath != newFile {
-			posts.RemoveCoverFile(deps.DataDir, post.CoverThumbPath)
+			// 上一版快照可能仍引用这份封面：「恢复上一版」要能重新显示它，不能提前删掉。
+			keepForSnapshot := false
+			if snapshot, snapErr := deps.Posts.PublishSnapshotCoverPath(ctx, postID); snapErr == nil && snapshot != "" && snapshot == post.CoverThumbPath {
+				keepForSnapshot = true
+			}
+			if !keepForSnapshot {
+				posts.RemoveCoverFile(deps.DataDir, post.CoverThumbPath)
+			}
 		}
 
 		c.JSON(http.StatusOK, gin.H{

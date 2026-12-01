@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -249,5 +252,38 @@ func TestChangeCoverExposesVersionedCoverURL(t *testing.T) {
 	}
 	if thumb.Body.String() != "webp-bytes" {
 		t.Errorf("缩略图内容 = %q", thumb.Body.String())
+	}
+}
+
+// TestChangeCoverKeepsSnapshotFile 验证换封面时不删除上一版快照仍引用的封面文件，
+// 否则「恢复上一版」把封面指回去会 404。
+func TestChangeCoverKeepsSnapshotFile(t *testing.T) {
+	env, _ := newEditEnv(t)
+	cookie := env.setup(t)
+	postID, _ := multiImagePost(t, env, 2, true)
+	oldPath, err := posts.SaveCover(env.dataDir, postID, []byte("old-cover"))
+	if err != nil {
+		t.Fatalf("写入旧封面失败: %v", err)
+	}
+	if err := env.posts.SetCover(context.Background(), postID, oldPath); err != nil {
+		t.Fatalf("设置旧封面失败: %v", err)
+	}
+	if _, err := env.handle.ExecContext(context.Background(),
+		`UPDATE posts SET publish_snapshot_meta = ? WHERE id = ?`,
+		`{"cover_thumb_path":`+strconv.Quote(oldPath)+`}`, postID); err != nil {
+		t.Fatalf("写快照失败: %v", err)
+	}
+	encoded := base64.StdEncoding.EncodeToString([]byte("new-cover"))
+	body := fmt.Sprintf(`{"sort_order":2,"cover_thumbnail":%q}`, encoded)
+	rec := env.do(t, http.MethodPut, fmt.Sprintf("/api/posts/%d/cover", postID), body, cookie)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("换封面状态码 = %d，响应: %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(env.dataDir, filepath.FromSlash(oldPath))); err != nil {
+		t.Fatalf("快照引用的旧封面被删除: %v", err)
+	}
+	snapshot, err := env.posts.PublishSnapshotCoverPath(context.Background(), postID)
+	if err != nil || snapshot != oldPath {
+		t.Fatalf("快照封面路径 = %q err=%v", snapshot, err)
 	}
 }

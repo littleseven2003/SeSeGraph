@@ -298,8 +298,28 @@ func TestRepublishAndRestoreRetryAfterPageFailure(t *testing.T) {
 	if err := newFailEditor(2).Republish(ctx, env.postID); err == nil {
 		t.Fatalf("第 2 页失败时 Republish 应报错")
 	}
+	// 失败要写进页面可持久读取的字段：详情页刷新后仍能显示恢复入口。
+	failedPost, err := env.repo.Get(ctx, env.postID)
+	if err != nil {
+		t.Fatalf("读取失败状态出错: %v", err)
+	}
+	info, err := env.repo.PublishInfo(ctx, env.postID)
+	if err != nil {
+		t.Fatalf("读取发布状态出错: %v", err)
+	}
+	failedNote, failedState := failedPost.PublishError, info.State
+	if failedNote == "" || failedState != posts.PublishPublished {
+		t.Fatalf("发布修改失败后 note=%q state=%q，期望保持 published 且有原因", failedNote, failedState)
+	}
 	if err := newFailEditor(0).Republish(ctx, env.postID); err != nil {
 		t.Fatalf("故障解除后继续更新应成功: %v", err)
+	}
+	clearedPost, err := env.repo.Get(ctx, env.postID)
+	if err != nil {
+		t.Fatalf("读取清空状态出错: %v", err)
+	}
+	if clearedPost.PublishError != "" {
+		t.Fatalf("继续更新成功后应清空失败原因，实得 %q", clearedPost.PublishError)
 	}
 	// 再产生一次待提交版本 → 恢复上一版第 2 页失败，重试成功（快照保留）。
 	if err := env.repo.SaveEditDraft(ctx, posts.EditDraft{PostID: env.postID, Title: "发布测试", Description: desc, Keys: keys, Tags: []string{}}); err != nil {

@@ -172,7 +172,7 @@ test('已发布编辑走 edit-draft→stage→补传→apply→republish', () =>
 
 test('普通草稿编辑走元信息保存 + reorder + 补传提交，不切公开版本', () => {
   const view = source('views/WorkbenchView.vue')
-  const start = view.indexOf("if (detail.status === 'uploading')")
+  const start = view.indexOf('if (taskFlow)')
   const body = view.slice(start, view.indexOf('} else {', start))
   assert.ok(body.includes('await updateDraftMeta(detail.id'), '保存元信息')
   assert.ok(body.includes('await reorderImages(detail.id, keys'), '按 key 重排清单')

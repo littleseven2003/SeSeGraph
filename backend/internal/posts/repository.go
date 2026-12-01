@@ -710,14 +710,18 @@ func (r *Repository) UpdateDraftMeta(ctx context.Context, postID int64, title, d
 		return errors.New("开启草稿更新事务失败")
 	}
 	defer func() { _ = tx.Rollback() }()
-	var status string
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(status,'') FROM posts WHERE id = ?`, postID).Scan(&status); err != nil {
+	var status, control string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COALESCE(status,''), COALESCE(control_state, 'running') FROM posts WHERE id = ?`, postID).
+		Scan(&status, &control); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		return errors.New("读取帖子状态失败")
 	}
-	if status != StatusUploading {
+	// 上传中可以直接改；已排队且已暂停（Worker 已交还或尚未领取）同样允许改，
+	// 保存后仍保持暂停，用户在任务页恢复时只补缺项。
+	if status != StatusUploading && !(status == StatusQueued && control == ControlPaused) {
 		return ErrNotUploading
 	}
 	if _, err := tx.ExecContext(ctx,
@@ -1414,7 +1418,7 @@ func (r *Repository) BeginRepublish(ctx context.Context, postID int64, prevPaths
 func (r *Repository) FinishRepublish(ctx context.Context, postID int64, success bool) error {
 	if success {
 		_, err := r.handle.ExecContext(ctx,
-			`UPDATE posts SET maintenance = 0, publish_snapshot_paths = '', publish_snapshot_urls = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?`, postID)
+			`UPDATE posts SET maintenance = 0, publish_snapshot_paths = '', publish_snapshot_urls = '', publish_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?`, postID)
 		if err != nil {
 			return errors.New("结束维护窗口失败")
 		}
@@ -1424,6 +1428,40 @@ func (r *Repository) FinishRepublish(ctx context.Context, postID int64, success 
 		return errors.New("结束维护窗口失败")
 	}
 	return nil
+}
+
+// MarkRepublishFailed 记录「发布修改失败」：publish_state 保持 published（公开页仍是上一版），
+// 只写 publish_error 供页面展示「继续更新 / 恢复上一版」。没有可用快照时不写，避免给出无法执行的恢复入口。
+func (r *Repository) MarkRepublishFailed(ctx context.Context, postID int64, message string) error {
+	if _, err := r.handle.ExecContext(ctx,
+		`UPDATE posts SET publish_error = ?, updated_at = CURRENT_TIMESTAMP
+		 WHERE id = ? AND COALESCE(publish_snapshot_paths, '') <> ''`,
+		message, postID); err != nil {
+		return errors.New("记录发布修改失败状态失败")
+	}
+	return nil
+}
+
+// PublishSnapshotCoverPath 读取上一版快照里记录的封面缩略图路径；没有快照或字段时为空。
+func (r *Repository) PublishSnapshotCoverPath(ctx context.Context, postID int64) (string, error) {
+	var metaJSON string
+	if err := r.handle.QueryRowContext(ctx,
+		`SELECT COALESCE(publish_snapshot_meta, '') FROM posts WHERE id = ?`, postID).Scan(&metaJSON); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		return "", errors.New("读取发布快照失败")
+	}
+	if metaJSON == "" {
+		return "", nil
+	}
+	var meta struct {
+		CoverThumbPath string `json:"cover_thumb_path"`
+	}
+	if err := json.Unmarshal([]byte(metaJSON), &meta); err != nil {
+		return "", nil
+	}
+	return meta.CoverThumbPath, nil
 }
 
 // RestorePublishSnapshot 用上一版快照恢复公开路径/地址，并结束维护窗口；无快照返回 found=false。
@@ -1517,7 +1555,7 @@ func (r *Repository) RestorePublishVersion(ctx context.Context, postID int64) (b
 func (r *Repository) ClearRestoreSnapshot(ctx context.Context, postID int64) error {
 	if _, err := r.handle.ExecContext(ctx,
 		`UPDATE posts SET publish_snapshot_meta = '', publish_snapshot_version = 0,
-			publish_snapshot_paths = '', publish_snapshot_urls = '', maintenance = 0,
+			publish_snapshot_paths = '', publish_snapshot_urls = '', publish_error = '', maintenance = 0,
 			updated_at = CURRENT_TIMESTAMP WHERE id = ?`, postID); err != nil {
 		return errors.New("结束恢复维护窗口失败")
 	}
@@ -1857,7 +1895,9 @@ func (r *Repository) attachImage(ctx context.Context, image Image, round int) (A
 	if err != nil {
 		return AttachResult{}, errors.New("读取帖子状态失败")
 	}
-	if control != ControlRunning {
+	// 已暂停且仍在排队的任务允许补传新增条目：Worker 不在运行，用户恢复后继续处理。
+	pausedQueued := status == StatusQueued && control == ControlPaused
+	if control != ControlRunning && !pausedQueued {
 		return AttachResult{}, ErrControlInvalid
 	}
 	if round >= 0 && round != currentRound {
@@ -1865,7 +1905,7 @@ func (r *Repository) attachImage(ctx context.Context, image Image, round int) (A
 	}
 	// 完成态的已发布图集允许把「暂存的新媒体 pending 行」补传（发布修改前的存齐阶段），
 	// 但只能写 pending 行，不能覆盖已存图的公开媒体。
-	if status != StatusUploading && status != StatusCompleted {
+	if status != StatusUploading && status != StatusCompleted && !pausedQueued {
 		return AttachResult{}, ErrNotUploading
 	}
 
