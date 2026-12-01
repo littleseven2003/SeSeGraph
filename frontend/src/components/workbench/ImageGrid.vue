@@ -91,6 +91,8 @@ const emit = defineEmits<{
   (event: 'remove', id: string): void
   (event: 'move', payload: { from: number; to: number }): void
   (event: 'preview', id: string): void
+  (event: 'retry-thumb', id: string): void
+  (event: 'thumb-error', id: string): void
 }>()
 
 const dragIndex = ref(-1)
@@ -154,9 +156,26 @@ function moveBy(index: number, delta: number): void {
             :class="[item.kind === 'video' ? 'cursor-pointer' : 'cursor-zoom-in', blurredOf(item) ? 'scale-125 blur-[6px]' : '']"
             decoding="async"
             loading="lazy"
+            @error="emit('thumb-error', item.id)"
             @click="item.kind === 'video' ? emit('preview', item.id) : toggleReveal(item)"
           />
         </template>
+        <div v-else-if="item.thumbFailed" class="flex h-full w-full flex-col items-center justify-center gap-1 px-2 text-center text-[11px] leading-tight text-muted">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" class="h-5 w-5" aria-hidden="true">
+            <rect x="3.5" y="5" width="17" height="14" rx="2.5" />
+            <path d="M3.5 15l4.5-4 4 3.5 3-2.5 5.5 4" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="m4 4 16 16" stroke-linecap="round" />
+          </svg>
+          <span>{{ item.missingSource ? '原件缺失' : '缩略图生成失败' }}</span>
+          <button
+            v-if="item.missingSource !== true"
+            type="button"
+            class="h-7 rounded-md border border-line px-2 text-[11px] font-medium text-ink transition hover:bg-canvas"
+            @click.stop="emit('retry-thumb', item.id)"
+          >
+            重试
+          </button>
+        </div>
         <div v-else class="flex h-full w-full items-center justify-center text-muted" aria-label="缩略图生成中">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" class="h-6 w-6 animate-pulse" aria-hidden="true">
             <rect x="3.5" y="5" width="17" height="14" rx="2.5" />

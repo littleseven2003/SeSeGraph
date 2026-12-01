@@ -34,6 +34,16 @@ export interface WorkbenchImage {
   keptOriginal?: boolean
   /** 原图 MIME，恢复原图时使用 */
   sourceMime?: string
+  /** 小图生成失败：网格给出可重试的失败占位，导入弹窗据此列文件名 */
+  thumbFailed?: boolean
+  /** 已存在服务端的媒体：只参与展示与排序，不重新上传或压缩 */
+  stored?: boolean
+  /** 服务端短码，编辑原图集时展示 */
+  shortCode?: string
+  /** 服务端物理序号，读取原图/替换封面时使用 */
+  serverOrder?: number
+  /** 待提交版本里的条目缺少本地原件，需要移除或重新选择 */
+  missingSource?: boolean
 }
 
 let sequence = 0

@@ -139,3 +139,45 @@ test('WebP 校验按文件头与体积判定', async () => {
   assert.equal(await isWebpThumb(new Blob([new Uint8Array(0)], { type: 'image/webp' })), false)
   assert.equal(await isWebpThumb(new Blob([new Uint8Array(12)], { type: 'image/webp' })), false)
 })
+
+test('生成失败会回调失败状态，不再静默吞掉', async () => {
+  const queue = createSerialQueue()
+  const outcomes: { id: string; outcome: string }[] = []
+  const attached: string[] = []
+  const scheduler = new LocalThumbScheduler(queue, {
+    isAlive: () => true,
+    render: () => Promise.reject(new Error('解码失败')),
+    attach: (id) => attached.push(id),
+    settle: (id, outcome) => outcomes.push({ id, outcome }),
+  })
+  scheduler.request('a')
+  await tick()
+  assert.deepEqual(outcomes, [{ id: 'a', outcome: 'failed' }])
+  assert.deepEqual(attached, [], '失败项不能挂进网格')
+})
+
+test('格式校验不通过按失败处理，交给界面重试', async () => {
+  const queue = createSerialQueue()
+  const outcomes: string[] = []
+  const scheduler = new LocalThumbScheduler(queue, {
+    isAlive: () => true,
+    render: () => Promise.resolve(pngBlob()),
+    attach: () => {},
+    settle: (_id, outcome) => outcomes.push(outcome),
+  })
+  scheduler.request('a')
+  await tick()
+  assert.deepEqual(outcomes, ['failed'])
+})
+
+test('换批或离页时在途结果记为取消，不算失败', async () => {
+  const h = harness({ gated: true })
+  h.alive.add('a')
+  h.scheduler.request('a')
+  await tick()
+  h.scheduler.reset()
+  h.gate?.resolve(webpBlob())
+  await tick()
+  assert.equal(h.attached.length, 0, '作废后不再挂回')
+  assert.equal(h.renders.length, 1, '只解码一次')
+})

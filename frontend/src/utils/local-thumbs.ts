@@ -20,7 +20,10 @@ export async function isWebpThumb(blob: Blob): Promise<boolean> {
   return tag(0, 4) === 'RIFF' && tag(8, 4) === 'WEBP'
 }
 
-/** LocalThumbHooks 是调度器与界面之间的四个接口。 */
+/** LocalThumbOutcome 是一项小图生成的最终结果：成功、失败，或因换批/离页作废。 */
+export type LocalThumbOutcome = 'ready' | 'failed' | 'cancelled'
+
+/** LocalThumbHooks 是调度器与界面之间的接口。 */
 export interface LocalThumbHooks {
   /** isAlive 报告该项是否仍在当前列表里（按稳定 ID 判断） */
   isAlive: (id: string) => boolean
@@ -30,6 +33,11 @@ export interface LocalThumbHooks {
   attach: (id: string, blob: Blob) => void
   /** valid 校验回写前的小图，默认使用 WebP 与体积上限校验 */
   valid?: (blob: Blob) => Promise<boolean>
+  /**
+   * settle 在每一项结束时回调，界面据此记录成功/失败并推进 X/N。
+   * 失败不再被静默吞掉：导入弹窗要能列出发不出来的文件名并给出重试入口。
+   */
+  settle?: (id: string, outcome: LocalThumbOutcome) => void
 }
 
 /**
@@ -55,18 +63,25 @@ export class LocalThumbScheduler {
     this.pending.add(id)
     const epoch = this.epoch
     void this.queue.push(async () => {
+      let outcome: LocalThumbOutcome = 'cancelled'
       try {
         if (!this.alive(epoch, id)) return
         const blob = await this.hooks.render(id)
         // 生成期间可能被删除、清空或换了一批文件，回写前再确认一次。
         if (!this.alive(epoch, id)) return
         const valid = this.hooks.valid ?? isWebpThumb
-        if (!(await valid(blob))) return
+        if (!(await valid(blob))) {
+          outcome = 'failed'
+          return
+        }
         this.hooks.attach(id, blob)
+        outcome = 'ready'
       } catch {
-        // 生成失败保留占位，下一项照常处理。
+        // 生成失败记录为失败，交给导入弹窗列名与重试，不再静默保留占位。
+        outcome = this.alive(epoch, id) ? 'failed' : 'cancelled'
       } finally {
         this.pending.delete(id)
+        this.hooks.settle?.(id, outcome)
       }
     })
   }
