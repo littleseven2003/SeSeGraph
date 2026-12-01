@@ -878,3 +878,100 @@ func TestReorderAllowsPausedQueuedAndBlocksProcessing(t *testing.T) {
 		t.Fatalf("已交还的暂停任务应可重排: %v", err)
 	}
 }
+
+// TestApplyEditDraftAppendsWithoutRetransmitting 覆盖纯追加：旧图零重传、新图入库后切换公开版本，
+// 并校验恢复上一版会把公开版张数一起还原。
+func TestApplyEditDraftAppendsWithoutRetransmitting(t *testing.T) {
+	repo := newTestRepository(t)
+	ctx := context.Background()
+	id, err := repo.CreateWithImages(ctx, Post{Title: "原版", ImageCount: 2, UploadMode: "photo", Status: StatusUploading}, []string{"k1", "k2"})
+	if err != nil {
+		t.Fatalf("建帖失败: %v", err)
+	}
+	exec := func(q string, args ...any) {
+		if _, e := repo.handle.ExecContext(ctx, q, args...); e != nil {
+			t.Fatalf("执行失败: %v", e)
+		}
+	}
+	exec(`UPDATE post_images SET status = ?, remote_file_id = 'f', file_size = 100 WHERE post_id = ?`, ImageStatusStored, id)
+	exec(`UPDATE posts SET is_public = 1, status = ?, telegraph_paths = '["/a"]', telegraph_urls = '["https://t/a"]' WHERE id = ?`, StatusCompleted, id)
+
+	// 记录旧图身份，追加后必须原样保留（未被重传覆盖）。
+	before := map[string]struct {
+		fileSize int64
+		remote   string
+	}{}
+	rows, err := repo.handle.QueryContext(ctx, `SELECT item_key, file_size, COALESCE(remote_file_id,'') FROM post_images WHERE post_id = ?`, id)
+	if err != nil {
+		t.Fatalf("读取旧条目失败: %v", err)
+	}
+	for rows.Next() {
+		var key, remote string
+		var size int64
+		if scanErr := rows.Scan(&key, &size, &remote); scanErr != nil {
+			rows.Close()
+			t.Fatalf("扫描旧条目失败: %v", scanErr)
+		}
+		before[key] = struct {
+			fileSize int64
+			remote   string
+		}{size, remote}
+	}
+	rows.Close()
+
+	if err := repo.SaveEditDraft(ctx, EditDraft{PostID: id, Title: "原版", Keys: []string{"k1", "k2", "k3"}, Tags: []string{}}); err != nil {
+		t.Fatalf("保存待提交版本失败: %v", err)
+	}
+	round, err := repo.StageEditDraft(ctx, id)
+	if err != nil {
+		t.Fatalf("暂存失败: %v", err)
+	}
+	if round <= 0 {
+		t.Fatalf("暂存应返回递增后的轮次，实得 %d", round)
+	}
+	var newSort int
+	var newStatus string
+	if err := repo.handle.QueryRowContext(ctx, `SELECT sort_order, status FROM post_images WHERE post_id = ? AND item_key = 'k3'`, id).Scan(&newSort, &newStatus); err != nil {
+		t.Fatalf("新增条目未预建: %v", err)
+	}
+	if newSort != 3 || newStatus != ImageStatusPending {
+		t.Fatalf("新增条目 sort=%d status=%s，期望 3/pending", newSort, newStatus)
+	}
+	// 新增项补传完成（key 不变、序号允许大于公开版张数）。
+	exec(`UPDATE post_images SET status = ?, remote_file_id = 'f3', file_size = 300 WHERE post_id = ? AND item_key = 'k3'`, ImageStatusStored, id)
+	if _, err := repo.ApplyEditDraft(ctx, id); err != nil {
+		t.Fatalf("应用版本失败: %v", err)
+	}
+
+	var count int
+	var urls string
+	if err := repo.handle.QueryRowContext(ctx, `SELECT image_count, COALESCE(telegraph_urls,'') FROM posts WHERE id = ?`, id).Scan(&count, &urls); err != nil {
+		t.Fatalf("读取图集失败: %v", err)
+	}
+	if count != 3 {
+		t.Fatalf("公开版张数 = %d，期望 3", count)
+	}
+	if urls != `["https://t/a"]` {
+		t.Fatalf("追加不应改动原分享链接，实得 %s", urls)
+	}
+	for key, old := range before {
+		var size int64
+		var remote string
+		if err := repo.handle.QueryRowContext(ctx, `SELECT file_size, COALESCE(remote_file_id,'') FROM post_images WHERE post_id = ? AND item_key = ?`, id, key).Scan(&size, &remote); err != nil {
+			t.Fatalf("读取旧条目 %s 失败: %v", key, err)
+		}
+		if size != old.fileSize || remote != old.remote {
+			t.Fatalf("旧条目 %s 被重传覆盖：size=%d remote=%s", key, size, remote)
+		}
+	}
+
+	if ok, err := repo.RestorePublishVersion(ctx, id); !ok || err != nil {
+		t.Fatalf("恢复失败: ok=%v err=%v", ok, err)
+	}
+	if err := repo.handle.QueryRowContext(ctx, `SELECT image_count FROM posts WHERE id = ?`, id).Scan(&count); err != nil {
+		t.Fatalf("恢复后读取张数失败: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("恢复后公开版张数 = %d，期望回到 2", count)
+	}
+}

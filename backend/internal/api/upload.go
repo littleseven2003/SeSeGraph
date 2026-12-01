@@ -116,7 +116,14 @@ func uploadImageHandler(deps Deps, limiter *uploadLimiter) gin.HandlerFunc {
 			}
 			round = parsed
 		}
-		if sortOrder < 1 || sortOrder > post.ImageCount {
+		if sortOrder < 1 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "序号超出声明的图片数量"})
+			return
+		}
+		// 按 key 寻址时以条目行是否存在为准：已发布图集追加的新条目由暂存阶段预建，
+		// 序号可能大于公开版张数（image_count 仍是公开版口径），不能用旧张数拦截。
+		// 缺 key 的旧任务仍按声明的图片数量校验，避免写入越界序号。
+		if itemKey == "" && sortOrder > post.ImageCount {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "序号超出声明的图片数量"})
 			return
 		}
@@ -208,11 +215,11 @@ func uploadImageHandler(deps Deps, limiter *uploadLimiter) gin.HandlerFunc {
 		}
 		c.JSON(http.StatusOK, gin.H{
 			"media_version": previous.MediaVersion,
-			"post_id":    postID,
-			"sort_order": sortOrder,
-			"file_size":  saved.FileSize,
-			"mime_type":  mimeType,
-			"status":     stored,
+			"post_id":       postID,
+			"sort_order":    sortOrder,
+			"file_size":     saved.FileSize,
+			"mime_type":     mimeType,
+			"status":        stored,
 		})
 	}
 }

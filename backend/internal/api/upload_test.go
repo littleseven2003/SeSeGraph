@@ -381,3 +381,90 @@ func TestUploadLimiterCancelWhileWaiting(t *testing.T) {
 	}
 	limiter.release()
 }
+
+// TestUploadStagedAppendBeyondPublicCount 覆盖已发布图集末尾追加：
+// 暂存行的序号可以大于公开版张数，按 key 上传必须放行，且旧图记录不被改写。
+func TestUploadStagedAppendBeyondPublicCount(t *testing.T) {
+	env := newTestEnv(t, testSetupToken)
+	cookie := env.setup(t)
+	ctx := context.Background()
+	id, err := env.posts.CreateWithImages(ctx, posts.Post{
+		Title: "已发布图集", ImageCount: 2, UploadMode: "photo", Status: posts.StatusCompleted,
+	}, []string{"k1", "k2"})
+	if err != nil {
+		t.Fatalf("建帖失败: %v", err)
+	}
+	if _, err := env.handle.ExecContext(ctx,
+		`UPDATE post_images SET status = ?, remote_file_id = 'f', file_size = 100 WHERE post_id = ?`,
+		posts.ImageStatusStored, id); err != nil {
+		t.Fatalf("标记旧图失败: %v", err)
+	}
+	if _, err := env.handle.ExecContext(ctx,
+		`UPDATE posts SET is_public = 1, telegraph_paths = '["/a"]', telegraph_urls = '["https://t/a"]' WHERE id = ?`, id); err != nil {
+		t.Fatalf("标记已发布失败: %v", err)
+	}
+	if err := env.posts.SaveEditDraft(ctx, posts.EditDraft{PostID: id, Title: "已发布图集", Keys: []string{"k1", "k2", "k3"}}); err != nil {
+		t.Fatalf("保存待提交版本失败: %v", err)
+	}
+	round, err := env.posts.StageEditDraft(ctx, id)
+	if err != nil {
+		t.Fatalf("暂存失败: %v", err)
+	}
+
+	content := append(append([]byte{}, jpegHeader...), []byte("third-image")...)
+	path := "/api/posts/" + strconv.Itoa(int(id)) + "/images?sort=3&key=k3&round=" + strconv.Itoa(round)
+	rec := env.doRaw(t, http.MethodPost, path, "image/jpeg", content, cookie)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("追加上传状态码 = %d，期望 200，响应: %s", rec.Code, rec.Body.String())
+	}
+	var newSize int64
+	var newStatus string
+	if err := env.handle.QueryRowContext(ctx,
+		`SELECT file_size, status FROM post_images WHERE post_id = ? AND item_key = 'k3'`, id).Scan(&newSize, &newStatus); err != nil {
+		t.Fatalf("读取新增条目失败: %v", err)
+	}
+	if newSize != int64(len(content)) || newStatus != posts.ImageStatusUploaded {
+		t.Fatalf("新增条目 size=%d status=%s，期望 %d/uploaded", newSize, newStatus, len(content))
+	}
+	var oldSize int64
+	var oldRemote string
+	if err := env.handle.QueryRowContext(ctx,
+		`SELECT file_size, COALESCE(remote_file_id,'') FROM post_images WHERE post_id = ? AND item_key = 'k1'`, id).Scan(&oldSize, &oldRemote); err != nil {
+		t.Fatalf("读取旧条目失败: %v", err)
+	}
+	if oldSize != 100 || oldRemote != "f" {
+		t.Fatalf("旧条目被改写：size=%d remote=%s", oldSize, oldRemote)
+	}
+}
+
+// TestUploadRejectsUnknownKey 确认按 key 寻址时未知条目仍然被拒绝，追加放宽不影响条目校验。
+func TestUploadRejectsUnknownKey(t *testing.T) {
+	env := newTestEnv(t, testSetupToken)
+	cookie := env.setup(t)
+	ctx := context.Background()
+	id, err := env.posts.CreateWithImages(ctx, posts.Post{
+		Title: "已发布图集", ImageCount: 2, UploadMode: "photo", Status: posts.StatusCompleted,
+	}, []string{"k1", "k2"})
+	if err != nil {
+		t.Fatalf("建帖失败: %v", err)
+	}
+	if _, err := env.handle.ExecContext(ctx,
+		`UPDATE posts SET is_public = 1 WHERE id = ?`, id); err != nil {
+		t.Fatalf("标记已发布失败: %v", err)
+	}
+	rec := env.doRaw(t, http.MethodPost, "/api/posts/"+strconv.Itoa(int(id))+"/images?sort=3&key=missing", "image/jpeg", jpegHeader, cookie)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("未知条目状态码 = %d，期望 409，响应: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestUploadLegacyOrderStillBounded 确认不带 key 的旧流程仍按声明张数拦截越界序号。
+func TestUploadLegacyOrderStillBounded(t *testing.T) {
+	env := newTestEnv(t, testSetupToken)
+	cookie := env.setup(t)
+	postID := env.createPost(t, cookie, 1, "photo")
+	rec := env.doRaw(t, http.MethodPost, "/api/posts/"+strconv.Itoa(int(postID))+"/images?sort=2", "image/jpeg", jpegHeader, cookie)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("越界序号状态码 = %d，期望 400，响应: %s", rec.Code, rec.Body.String())
+	}
+}

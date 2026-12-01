@@ -131,9 +131,9 @@ type PublicImage struct {
 
 // Image 是帖子中的单张图片记录。
 type Image struct {
-	ID           int64
-	PostID       int64
-	SortOrder    int
+	ID        int64
+	PostID    int64
+	SortOrder int
 	// ItemKey 是稳定的条目身份，导入时生成，序号只做展示。
 	ItemKey      string
 	ShortCode    string
@@ -215,9 +215,9 @@ func (r *Repository) CreateImages(ctx context.Context, postID int64, keys []stri
 
 // ReorderResult 返回重排后的图片数量、新一轮上传轮次与需要清理的旧文件。
 type ReorderResult struct {
-	ImageCount int
-	UploadRound int
-	RemovedTemp []string
+	ImageCount   int
+	UploadRound  int
+	RemovedTemp  []string
 	RemovedThumb []string
 }
 
@@ -278,7 +278,10 @@ func (r *Repository) ReorderImages(ctx context.Context, postID int64, keys []str
 	if err != nil {
 		return ReorderResult{}, errors.New("读取现有条目失败")
 	}
-	type rowInfo struct{ temp, thumb string; exists bool }
+	type rowInfo struct {
+		temp, thumb string
+		exists      bool
+	}
 	existing := make(map[string]rowInfo, len(keys))
 	for rows.Next() {
 		var key, temp, thumb string
@@ -501,7 +504,7 @@ func (r *Repository) StageEditDraft(ctx context.Context, postID int64) (int, err
 }
 
 // ApplyEditDraft 把待提交版本应用为新公开版本：在同一事务里为「新版本」写成员行
-//（未改动图复用原 image_id/短码、新图建 post_images 行、移除项不写新版本成员），
+// （未改动图复用原 image_id/短码、新图建 post_images 行、移除项不写新版本成员），
 // 全部就绪后原子把 posts.public_version 切到新版本。旧版本成员行保留作回滚，不物理删。
 // 公开查询按 public_version JOIN 成员表：切换前访客看旧版本，切换后看新版本。
 func (r *Repository) ApplyEditDraft(ctx context.Context, postID int64) (ReorderResult, error) {
@@ -636,11 +639,12 @@ func (r *Repository) ApplyEditDraft(ctx context.Context, postID int64) (ReorderR
 		coverOrder = cover
 	}
 	// 快照上一版元信息与版本：供「恢复上一版」切回旧版本时重编辑 Telegraph 页面。
+	// image_count 也一并记下：追加/删图后恢复必须把公开版张数改回去，否则列表与进度分母会错。
 	var prevTitle, prevDesc, prevAuthor string
-	var prevCover, prevVersion int
+	var prevCover, prevVersion, prevCount int
 	if err := tx.QueryRowContext(ctx,
-		`SELECT title, description, author_name, COALESCE(cover_sort_order, 0), COALESCE(public_version, 0) FROM posts WHERE id = ?`, postID).
-		Scan(&prevTitle, &prevDesc, &prevAuthor, &prevCover, &prevVersion); err != nil {
+		`SELECT title, description, author_name, COALESCE(cover_sort_order, 0), COALESCE(public_version, 0), COALESCE(image_count, 0) FROM posts WHERE id = ?`, postID).
+		Scan(&prevTitle, &prevDesc, &prevAuthor, &prevCover, &prevVersion, &prevCount); err != nil {
 		return result, errors.New("读取上一版元信息失败")
 	}
 	prevTags := []string{}
@@ -660,7 +664,7 @@ func (r *Repository) ApplyEditDraft(ctx context.Context, postID int64) (ReorderR
 	tagRows.Close()
 	prevMeta, _ := json.Marshal(map[string]any{
 		"title": prevTitle, "description": prevDesc, "author_name": prevAuthor,
-		"cover_sort_order": prevCover, "tags": prevTags,
+		"cover_sort_order": prevCover, "tags": prevTags, "image_count": prevCount,
 	})
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE posts SET title = ?, description = ?, author_name = ?, image_count = ?, cover_sort_order = ?,
@@ -1473,14 +1477,17 @@ func (r *Repository) RestorePublishVersion(ctx context.Context, postID int64) (b
 		AuthorName     string   `json:"author_name"`
 		CoverSortOrder int      `json:"cover_sort_order"`
 		Tags           []string `json:"tags"`
+		ImageCount     int      `json:"image_count"`
 	}
 	_ = json.Unmarshal([]byte(metaJSON), &meta)
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE posts SET public_version = ?, title = ?, description = ?, author_name = ?, cover_sort_order = ?,
+			image_count = CASE WHEN ? > 0 THEN ? ELSE image_count END,
 			telegraph_paths = CASE WHEN ? <> '' THEN ? ELSE telegraph_paths END,
 			telegraph_urls = CASE WHEN ? <> '' THEN ? ELSE telegraph_urls END,
 			updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
 		snapVer, meta.Title, meta.Description, meta.AuthorName, meta.CoverSortOrder,
+		meta.ImageCount, meta.ImageCount,
 		snapPaths, snapPaths, snapUrls, snapUrls, postID); err != nil {
 		return false, errors.New("切回上一版失败")
 	}
@@ -2203,9 +2210,9 @@ func (r *Repository) EnqueueWithIntent(ctx context.Context, postID int64, expect
 	defer func() { _ = tx.Rollback() }()
 
 	var (
-		imageCount  int
-		status      string
-		control     string
+		imageCount   int
+		status       string
+		control      string
 		currentRound int
 	)
 	err = tx.QueryRowContext(ctx,
