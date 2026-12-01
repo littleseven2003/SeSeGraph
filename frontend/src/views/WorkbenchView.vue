@@ -1715,8 +1715,9 @@ async function ensureTask(intent: 'auto' | 'manual', routeRound = initSeq): Prom
     cover_sort_order: coverReady ? chosenOrder : 0,
     // 稳定条目身份清单，服务端据此预建 pending 行。
     item_keys: tiles.value.map((item) => item.id),
-    // 压缩在浏览器侧一次性完成，建任务时把已处理项数一并上报。
-    compressed_count: compressDone.value ?? undefined,
+    // 任务在压缩前就建好，此时还没有处理项：不写 0，避免刷新后进度卡误显示「压缩 0/N」。
+    // 本轮压缩完成后由本地 compressDone 驱动阶段条，服务端旧值只作后备。
+    compressed_count: compressDone.value !== null && compressDone.value > 0 ? compressDone.value : undefined,
     // 只有新任务能选发布意图；续传沿用任务建好时的授权。
     publish_intent: intent === 'auto' ? 'auto' : undefined,
     tags: draft.value.tags,
