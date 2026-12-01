@@ -7,6 +7,8 @@ export interface LocalCompressHooks {
   isAlive: (id: string) => boolean
   /** run 完成一次压缩并写回该项；异常由调用方在 run 内处理 */
   run: (id: string) => Promise<void>
+  /** settle 在每一项结束时回调，提交弹窗据此推进压缩进度 */
+  settle?: (id: string) => void
 }
 
 /** LocalCompressScheduler 只负责去重、顺序与作废，压缩策略仍由调用方决定。 */
@@ -35,6 +37,7 @@ export class LocalCompressScheduler {
         // 单项失败保留原图占位，下一项照常处理。
       } finally {
         this.pending.delete(id)
+        this.hooks.settle?.(id)
       }
     })
   }

@@ -261,12 +261,23 @@ watch(blurEnabled, (on) => {
   previewRevealed.value = false
 })
 
-function openPreview(id: string): void {
+async function openPreview(id: string): Promise<void> {
   const tile = tiles.value.find((item) => item.id === id)
   if (!tile || tile.kind !== 'video') return
   closePreview()
   previewTile.value = tile
   previewRevealed.value = false
+  // 编辑原图集时已存视频没有本地原件：按物理序号回源取一次再播放。
+  if (tile.stored === true && tile.blob.size === 0 && tile.serverOrder !== undefined && postId.value > 0) {
+    try {
+      const blob = await fetchMediaBlob(postId.value, tile.serverOrder)
+      if (previewTile.value?.id !== id) return
+      previewUrl.value = URL.createObjectURL(blob)
+    } catch {
+      pushError('视频预览读取失败，请稍后重试')
+    }
+    return
+  }
   previewUrl.value = URL.createObjectURL(tile.blob)
 }
 
@@ -835,11 +846,8 @@ async function refreshCover(): Promise<void> {
 function applyTiles(next: WorkbenchTile[]): void {
   tiles.value = assignSortOrders(next)
   coverId.value = selectCover(tiles.value, coverId.value)
-  // 导入后立刻排队生成网格小图并压好超阈值的静态图：整条队列同一时刻只解码一项。
-  for (const tile of tiles.value) {
-    queueLocalThumb(tile)
-    queueLocalCompress(tile)
-  }
+  // 导入阶段只生成小图：高保真压缩统一放到提交阶段，避免和小图交错拖慢导入。
+  for (const tile of tiles.value) queueLocalThumb(tile)
 }
 
 // localThumbs 按稳定 ID 去重并校验回写：重排、删除、清空与离页都有确定的回收口径。
@@ -852,6 +860,12 @@ const localThumbs = new LocalThumbScheduler(thumbQueue, {
     // 编辑原图集时已存媒体没有本地原件：按物理序号回源取一次，只为生成小图。
     if (tile.stored === true && tile.blob.size === 0 && tile.serverOrder !== undefined && postId.value > 0) {
       const blob = await fetchMediaBlob(postId.value, tile.serverOrder)
+      if (tile.kind === 'video') {
+        const meta = await extractVideoMeta(blob).catch(() => null)
+        const poster = meta?.poster
+        if (poster === undefined || poster === null) throw new Error('视频首帧读取失败')
+        return renderThumb(poster, THUMB_MAX_PIXELS)
+      }
       return renderThumb(blob, THUMB_MAX_PIXELS)
     }
     const source = tile.kind === 'video' ? (tile.posterBlob ?? tile.blob) : tile.blob
@@ -894,12 +908,19 @@ function queueLocalThumb(tile: WorkbenchTile): void {
   localThumbs.request(tile.id)
 }
 
-// localCompress 在导入后就把超出阈值的静态图压好，提交时直接复用结果；
+// localCompress 只在提交阶段按需压缩超出阈值的静态图；
 // 与缩略图共用同一条串行队列，同一时刻只有一张原图展开进内存。
 const localCompress = new LocalCompressScheduler(thumbQueue, {
   isAlive: (id) => tiles.value.some((tile) => tile.id === id),
   run: async (id) => {
     await compressTile(id)
+  },
+  settle: () => {
+    // 提交弹窗里按实际处理项数推进压缩阶段。
+    if (submitting.value) {
+      compressDone.value = (compressDone.value ?? 0) + 1
+      if (submitOpen.value && submitState.value === 'working') submitPhase.value = 'compressing'
+    }
   },
 })
 
@@ -974,28 +995,6 @@ async function compressTile(id: string): Promise<void> {
   }
 }
 
-// queueLocalCompress 只把「当前策略下确实需要压」的项排进队列，动图与视频不动。
-function queueLocalCompress(tile: WorkbenchTile): void {
-  const verdict = evaluateMedia(
-    {
-      kind: tile.kind ?? 'image',
-      size: tile.sourceSize ?? tile.size,
-      compressed: false,
-      animated: tile.animated,
-      animatedKind: tile.animatedKind,
-      failed: tile.compressFailed,
-      keptOriginal: tile.keptOriginal,
-    },
-    mode.value,
-    autoCompress.value,
-  )
-  if (verdict.state !== 'pending') return
-  if (tile.compressedFrom !== undefined) return
-  // 已存在服务端的媒体不再压缩重传：只有本次新增的本地原件需要处理。
-  if (tile.stored === true) return
-  localCompress.request(tile.id)
-}
-
 // restoreOrder 用名称与体积把本地文件放回上次任务的顺序；失败时给出提示。
 function restoreOrder(): boolean {
   const saved = snapshot.value
@@ -1021,10 +1020,9 @@ async function setMode(next: UploadMode): Promise<void> {
   if (next === mode.value || locked.value) return
   mode.value = next
   modeTouched = true
-  // 模式只影响判定与提交时的压缩目标，草稿可自由切换并回到原图重新评估。
+  // 模式只影响判定与提交时的压缩目标，草稿可自由切换并回到原图重新评估；压缩仍留到提交。
   resetToSource()
   localCompress.reset()
-  for (const tile of tiles.value) queueLocalCompress(tile)
   announceStatus()
   void refreshCover()
 }
@@ -1035,7 +1033,6 @@ function onAutoCompress(enabled: boolean): void {
   saveAutoCompress(storage, enabled)
   resetToSource()
   localCompress.reset()
-  for (const tile of tiles.value) queueLocalCompress(tile)
   announceStatus()
 }
 

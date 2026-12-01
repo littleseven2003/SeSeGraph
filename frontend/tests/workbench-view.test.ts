@@ -115,22 +115,25 @@ test('导入先生成缩略图，全部就绪才进入工作台编辑', () => {
   assert.ok(source.includes("await publish(publishAuto.value ? 'auto' : 'manual')"), '提交按所选发布方式传意图')
 })
 
-test('导入即压缩，提交等同一队列并复用结果', () => {
+test('导入只生成小图，高保真压缩留到提交阶段并复用同一队列', () => {
   assert.ok(source.includes('new LocalCompressScheduler('), '压缩走独立调度')
-  assert.ok(source.includes('queueLocalCompress(tile)'), '导入后排队压缩')
-  assert.ok(source.includes('localCompress.reset()'), '清空或换模式后作废在途结果')
+  const apply = source.slice(source.indexOf('function applyTiles'), source.indexOf('// localThumbs 按稳定 ID 去重'))
+  assert.equal(apply.includes('queueLocalCompress'), false, '导入阶段不再排队高保真压缩')
+  assert.ok(apply.includes('queueLocalThumb(tile)'), '导入阶段只生成小图')
+  assert.ok(source.includes('localCompress.reset()'), '换模式或清空后作废在途结果')
   assert.ok(source.includes('localCompress.dispose()'), '离页后不再压缩')
   assert.ok(source.includes('await compressTile(id)'), '压缩结果直接写回卡片')
-  // 提交只等导入时排队的同一条串行队列，不再另开循环，避免同一张原图被并行解码。
+  // 提交只等/补排同一条串行队列，不再另开循环，避免同一张原图被并行解码。
   const submit = source.slice(source.indexOf('async function compressForSubmit'), source.indexOf('// snapshotFiles'))
   assert.ok(submit.includes('await localCompress.idle()'), '提交前等共享队列清空')
   assert.equal(submit.includes('localCompress.reset()'), false, '提交不再作废后台队列')
-  assert.ok(submit.includes('photoDimensionProblem('), '尺寸不合规的原件在提交前按需再压，其余仍复用后台结果')
+  assert.ok(submit.includes('photoDimensionProblem('), '尺寸不合规的原件在提交前按需再压，其余仍复用结果')
   assert.ok(submit.includes("compressed: tile.compressedFrom !== undefined"), '已压好的项按结果判定')
-  assert.ok(submit.includes('localCompress.request(tile.id)'), '仍待压的项只补排队')
-  // 换模式与开关会先回到原图，旧结果不会带到新策略。
+  assert.ok(submit.includes('localCompress.request(tile.id)'), '仍待压的项在提交阶段补排队')
+  // 换模式与开关会先回到原图，压缩策略只保留到提交时。
   const setMode = source.slice(source.indexOf('async function setMode'), source.indexOf('function onAutoCompress'))
   assert.ok(setMode.indexOf('resetToSource()') < setMode.indexOf('localCompress.reset()'), '换模式先丢弃旧结果')
+  assert.equal(setMode.includes('queueLocalCompress'), false, '换模式不触发导入式压缩')
 })
 
 test('压缩包逐项交接成 Blob，不再累积展开字节', () => {
