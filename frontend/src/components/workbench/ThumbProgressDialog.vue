@@ -10,14 +10,15 @@ const props = defineProps<{
   phase: 'reading' | 'thumbs' | 'failed'
   total: number
   done: number
-  /** 失败项的文件名，最多列出前若干项，其余给出总数 */
-  failures: string[]
+  /** 失败项的文件名与原因，最多列出前若干项，其余给出总数 */
+  failures: { name: string; reason: string }[]
   /** 读取阶段遇到的可提示问题（首帧失败、跳过非媒体等） */
   problems?: string[]
 }>()
 const emit = defineEmits<{
   (event: 'retry'): void
   (event: 'remove-failed'): void
+  (event: 'continue-failed'): void
   (event: 'cancel'): void
 }>()
 
@@ -82,7 +83,7 @@ const percent = () => (props.total <= 0 ? 0 : Math.min(100, Math.round((props.do
           <p class="mt-1 text-xs leading-relaxed text-muted">
             <template v-if="phase === 'reading'">正在解包并识别媒体，清单确定后开始生成小图。</template>
             <template v-else-if="phase === 'thumbs'">逐张生成低保真小图，全部就绪后进入编辑详情。</template>
-            <template v-else>这些文件没能生成小图，可重试；也可以移除后继续编辑其余项。</template>
+            <template v-else>这些文件没能生成小图，原因见下方；可重试、移除，或带占位先进入编辑。</template>
           </p>
         </div>
         <p v-if="phase === 'thumbs'" class="tnum shrink-0 text-sm font-medium">{{ done }} / {{ total }}</p>
@@ -93,7 +94,10 @@ const percent = () => (props.total <= 0 ? 0 : Math.min(100, Math.round((props.do
       </div>
 
       <ul v-if="phase === 'failed' && failures.length > 0" class="mt-4 max-h-40 space-y-1 overflow-y-auto rounded-xl bg-canvas px-3 py-2">
-        <li v-for="name in failures.slice(0, 12)" :key="name" class="truncate text-xs text-muted" :title="name">{{ name }}</li>
+        <li v-for="item in failures.slice(0, 12)" :key="item.name" class="min-w-0 text-xs text-muted">
+          <p class="truncate" :title="item.name">{{ item.name }}</p>
+          <p class="truncate text-[11px] text-muted/80" :title="item.reason">{{ item.reason }}</p>
+        </li>
         <li v-if="failures.length > 12" class="text-xs text-muted">…等共 {{ failures.length }} 项</li>
       </ul>
       <p v-if="problems && problems.length > 0" class="mt-3 text-xs leading-relaxed text-muted">{{ problems.join('；') }}</p>
@@ -106,8 +110,11 @@ const percent = () => (props.total <= 0 ? 0 : Math.min(100, Math.round((props.do
           <button type="button" class="h-10 rounded-xl border border-line px-3 text-xs font-medium text-muted transition hover:border-ink/25 hover:text-ink" @click="emit('remove-failed')">
             移除失败项后继续
           </button>
-          <button type="button" class="h-10 rounded-xl bg-brand px-4 text-sm font-medium text-brand-ink transition hover:bg-brand-strong" @click="emit('retry')">
+          <button type="button" class="h-10 rounded-xl border border-line px-3 text-xs font-medium text-ink transition hover:bg-canvas" @click="emit('retry')">
             重试失败项
+          </button>
+          <button type="button" class="h-10 rounded-xl bg-brand px-4 text-sm font-medium text-brand-ink transition hover:bg-brand-strong" @click="emit('continue-failed')">
+            带占位继续
           </button>
         </template>
         <button v-else type="button" class="h-10 rounded-xl px-3 text-xs font-medium text-muted transition hover:bg-canvas hover:text-ink" @click="emit('cancel')">

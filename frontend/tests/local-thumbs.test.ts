@@ -181,3 +181,34 @@ test('换批或离页时在途结果记为取消，不算失败', async () => {
   assert.equal(h.attached.length, 0, '作废后不再挂回')
   assert.equal(h.renders.length, 1, '只解码一次')
 })
+
+test('生成失败的具体原因随结果透传给界面', async () => {
+  const queue = createSerialQueue()
+  const settled: { id: string; outcome: string; reason?: string }[] = []
+  const scheduler = new LocalThumbScheduler(queue, {
+    isAlive: () => true,
+    render: () => Promise.reject(new Error('HEIC/AVIF 等格式浏览器无法解码，请转为 JPG/PNG/WebP')),
+    attach: () => {},
+    settle: (id, outcome, reason) => settled.push({ id, outcome, reason }),
+  })
+  scheduler.request('a')
+  for (let index = 0; index < 40 && settled.length === 0; index += 1) await tick()
+  assert.equal(settled.length, 1)
+  assert.equal(settled[0].outcome, 'failed')
+  assert.match(settled[0].reason ?? '', /转为 JPG\/PNG\/WebP/)
+})
+
+test('校验不通过时给出体积/格式原因', async () => {
+  const queue = createSerialQueue()
+  const settled: { reason?: string }[] = []
+  const scheduler = new LocalThumbScheduler(queue, {
+    isAlive: () => true,
+    render: () => Promise.resolve(pngBlob()),
+    valid: () => Promise.resolve(false),
+    attach: () => {},
+    settle: (_id, _outcome, reason) => settled.push({ reason }),
+  })
+  scheduler.request('a')
+  for (let index = 0; index < 40 && settled.length === 0; index += 1) await tick()
+  assert.match(settled[0]?.reason ?? '', /WebP 或体积校验/)
+})

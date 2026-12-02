@@ -37,7 +37,7 @@ export interface LocalThumbHooks {
    * settle 在每一项结束时回调，界面据此记录成功/失败并推进 X/N。
    * 失败不再被静默吞掉：导入弹窗要能列出发不出来的文件名并给出重试入口。
    */
-  settle?: (id: string, outcome: LocalThumbOutcome) => void
+  settle?: (id: string, outcome: LocalThumbOutcome, reason?: string) => void
 }
 
 /**
@@ -64,6 +64,7 @@ export class LocalThumbScheduler {
     const epoch = this.epoch
     void this.queue.push(async () => {
       let outcome: LocalThumbOutcome = 'cancelled'
+      let reason = ''
       try {
         if (!this.alive(epoch, id)) return
         const blob = await this.hooks.render(id)
@@ -72,16 +73,18 @@ export class LocalThumbScheduler {
         const valid = this.hooks.valid ?? isWebpThumb
         if (!(await valid(blob))) {
           outcome = 'failed'
+          reason = '生成结果未通过 WebP 或体积校验'
           return
         }
         this.hooks.attach(id, blob)
         outcome = 'ready'
-      } catch {
-        // 生成失败记录为失败，交给导入弹窗列名与重试，不再静默保留占位。
+      } catch (cause) {
+        // 生成失败记录为失败，并把具体原因交给导入弹窗列名与重试。
         outcome = this.alive(epoch, id) ? 'failed' : 'cancelled'
+        reason = cause instanceof Error && cause.message !== '' ? cause.message : '缩略图生成失败'
       } finally {
         this.pending.delete(id)
-        this.hooks.settle?.(id, outcome)
+        this.hooks.settle?.(id, outcome, reason)
       }
     })
   }

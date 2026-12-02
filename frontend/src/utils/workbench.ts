@@ -36,6 +36,8 @@ export interface WorkbenchImage {
   sourceMime?: string
   /** 小图生成失败：网格给出可重试的失败占位，导入弹窗据此列文件名 */
   thumbFailed?: boolean
+  /** 小图失败的具体原因，用于占位提示与导入弹窗逐项说明 */
+  thumbError?: string
   /** 已存在服务端的媒体：只参与展示与排序，不重新上传或压缩 */
   stored?: boolean
   /** 服务端短码，编辑原图集时展示 */

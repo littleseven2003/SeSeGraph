@@ -1,6 +1,7 @@
 // 详情抽屉的缩略图按需加载：同一时间只回源一张，缓存固定上限，切帖或关闭即释放。
 import type { GalleryImage } from '../api/gallery.ts'
 import { captureVideoFrame, isVideoBlob } from './video-frame.ts'
+import { COMPRESS_MAX_INPUT_PIXELS } from './media.ts'
 
 // 缓存上限：只留低分辨率 Blob 的 object URL，几天内几十项的列表也不会累计占内存。
 export const THUMB_CACHE_LIMIT = 16
@@ -9,9 +10,12 @@ export const THUMB_EAGER_MAX_BYTES = 4_000_000
 // 落盘缩略图的最长边：行内 44px 与 224px 气泡共用这一份，留足高分屏余量。
 export const THUMB_MAX_PIXELS = 512
 
-// MAX_DECODE_PIXELS 是解码前允许的源像素上限：超过就只留占位，
-// 不把上亿像素的原图先展开进内存，低配机器与手机都不会被一张图拖垮。
-export const MAX_DECODE_PIXELS = 24_000_000
+// MAX_DECODE_PIXELS 是解码前允许的源像素上限，与上传压缩预算对齐：
+// 48MP 手机照（8000×6000）可以生成小图；超过 1 亿像素仍提前拦下。
+export const MAX_DECODE_PIXELS = COMPRESS_MAX_INPUT_PIXELS
+// SAFE_FULL_DECODE_PIXELS 以内的图允许退回整张解码；更大的图只走降采样，
+// 避免把上亿像素的位图一次性展开进内存。
+const SAFE_FULL_DECODE_PIXELS = 24_000_000
 
 // pixelBudgetExceeded 判断源像素是否超出解码预算；读不出尺寸时按可解码处理。
 export function pixelBudgetExceeded(size: { width: number; height: number } | null): boolean {
@@ -84,16 +88,36 @@ export async function readImageSize(blob: Blob): Promise<{ width: number; height
   return null
 }
 
-// assertDecodable 在解码前拦下超预算的原图，避免先展开整张图再缩放。
-// 读不出尺寸就无从判断像素，同样按不可解码处理：跳过生成、保留占位。
-export async function assertDecodable(blob: Blob): Promise<void> {
+// unsupportedFormatReason 区分 HEIC/AVIF 等浏览器解不了的格式与损坏文件，
+// 让导入闸门能给出可操作的提示，而不是统一显示「生成失败」。
+function unsupportedFormatReason(blob: Blob): string {
+  const name = (blob as File).name?.toLowerCase() ?? ''
+  const type = blob.type.toLowerCase()
+  if (type.includes('heic') || type.includes('heif') || type.includes('avif') || /\.(heic|heif|avif)$/.test(name)) {
+    return 'HEIC/AVIF 等格式浏览器无法解码，请转为 JPG/PNG/WebP'
+  }
+  return '无法识别图片格式或文件已损坏，请转为 JPG/PNG/WebP'
+}
+
+// assertDecodable 在解码前拦下超预算的原图，避免先展开整张图再缩放；
+// 校验通过时返回文件头里的宽高，解码阶段据此直接降采样。
+// 读不出尺寸就无从判断像素，按不支持或损坏处理并给出具体原因。
+export async function assertDecodable(blob: Blob): Promise<{ width: number; height: number } | null> {
   const size = await readImageSize(blob)
   if (size === null) {
-    throw new Error('无法确认原图尺寸，已跳过小图生成')
+    throw new Error(unsupportedFormatReason(blob))
   }
   if (pixelBudgetExceeded(size)) {
-    throw new Error('原图像素超出预算，已跳过小图生成')
+    const megapixels = Math.round((size.width * size.height) / 1_000_000)
+    throw new Error(`原图约 ${megapixels}MP，超过 ${Math.round(MAX_DECODE_PIXELS / 1_000_000)}MP 上限，请先缩小`)
   }
+  return size
+}
+
+// thumbGateTimeout 按导入张数放宽闸门等待：小批量维持 120 秒，大批量按每张 3 秒放宽，
+// 最多 10 分钟，避免 100 张以上的队列被固定超时误判为失败。
+export function thumbGateTimeout(total: number): number {
+  return Math.min(600_000, Math.max(120_000, Math.max(0, Math.round(total)) * 3_000))
 }
 
 // canLoadThumb 判断该项是否有可读的管理员媒体：只有已存入频道的图片能按序号取。
@@ -447,9 +471,9 @@ export async function renderThumb(blob: Blob, max = THUMB_MAX_PIXELS, signal?: A
   }
   const video = isVideoBlob(blob)
   const still = video ? await captureVideoFrame(blob, { maxPixels: max, signal }) : blob
-  // 静态图先看文件头：超预算直接放弃，不把整张图展开进内存。
-  if (!video) await assertDecodable(still)
-  const bitmap = await decodeStill(still, max)
+  // 静态图先看文件头：超预算直接放弃；通过时拿到宽高，解码阶段按比例降采样。
+  const size = video ? null : await assertDecodable(still)
+  const bitmap = await decodeStill(still, max, size)
   try {
     const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height))
     const width = Math.max(1, Math.round(bitmap.width * scale))
@@ -468,13 +492,26 @@ export async function renderThumb(blob: Blob, max = THUMB_MAX_PIXELS, signal?: A
   }
 }
 
-// decodeStill 解码时就让浏览器按目标宽度缩小，避免把整张大图先展开进内存。
-async function decodeStill(blob: Blob, max: number): Promise<ImageBitmap> {
+// decodeStill 解码时就让浏览器按目标尺寸缩小，避免把整张大图先展开进内存。
+// 已知宽高时按比例给宽高两个参数，防止只给宽度造成拉伸；
+// 超过安全全尺寸解码预算的图不再退回整张解码，失败时给出可操作原因。
+async function decodeStill(blob: Blob, max: number, size: { width: number; height: number } | null): Promise<ImageBitmap> {
+  if (size !== null) {
+    const scale = Math.min(1, (max * 2) / Math.max(size.width, size.height))
+    const width = Math.max(1, Math.round(size.width * scale))
+    const height = Math.max(1, Math.round(size.height * scale))
+    try {
+      return await createImageBitmap(blob, { resizeWidth: width, resizeHeight: height, resizeQuality: 'low' })
+    } catch {
+      if (size.width * size.height > SAFE_FULL_DECODE_PIXELS) {
+        throw new Error('浏览器无法降采样解码这张大图，请先缩小到 2400 万像素以内')
+      }
+    }
+  }
   try {
-    return await createImageBitmap(blob, { resizeWidth: max, resizeQuality: 'low' })
-  } catch {
-    // 老版本浏览器不认缩放参数时退回原尺寸解码，再在画布上缩放。
     return await createImageBitmap(blob)
+  } catch {
+    throw new Error('浏览器无法解码该图片，请转为 JPG/PNG/WebP')
   }
 }
 

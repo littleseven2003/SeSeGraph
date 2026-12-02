@@ -35,7 +35,7 @@ import {
 import { fetchPostDetail, type GalleryImage, type PostDetail } from '../api/gallery.ts'
 import { ApiError } from '../api/client.ts'
 import { makeCover } from '../utils/cover.ts'
-import { THUMB_MAX_PIXELS, renderThumb } from '../utils/thumbs.ts'
+import { THUMB_MAX_PIXELS, renderThumb, thumbGateTimeout, withTimeout } from '../utils/thumbs.ts'
 import { LocalThumbScheduler } from '../utils/local-thumbs.ts'
 import { LocalCompressScheduler } from '../utils/local-compress.ts'
 import { createSerialQueue } from '../utils/serial.ts'
@@ -207,7 +207,7 @@ const importOpen = ref(false)
 const importPhase = ref<'reading' | 'thumbs' | 'failed'>('reading')
 const importTotal = ref(0)
 const importDone = ref(0)
-const importFailures = ref<string[]>([])
+const importFailures = ref<{ name: string; reason: string }[]>([])
 const importProblems = ref<string[]>([])
 let importSeq = 0
 let importPrevTiles: WorkbenchTile[] = []
@@ -855,6 +855,11 @@ function applyTiles(next: WorkbenchTile[]): void {
   for (const tile of tiles.value) queueLocalThumb(tile)
 }
 
+// renderLocalThumb 给单张生成加截止时间：异常图片不会把整条串行队列拖住。
+function renderLocalThumb(blob: Blob): Promise<Blob> {
+  return withTimeout(renderThumb(blob, THUMB_MAX_PIXELS), 20_000, '缩略图生成超时，可重试')
+}
+
 // localThumbs 按稳定 ID 去重并校验回写：重排、删除、清空与离页都有确定的回收口径。
 // 生成前与回写前各确认一次该项仍在列表里，迟到的结果不会挂回网格。
 const localThumbs = new LocalThumbScheduler(thumbQueue, {
@@ -869,12 +874,12 @@ const localThumbs = new LocalThumbScheduler(thumbQueue, {
         const meta = await extractVideoMeta(blob).catch(() => null)
         const poster = meta?.poster
         if (poster === undefined || poster === null) throw new Error('视频首帧读取失败')
-        return renderThumb(poster, THUMB_MAX_PIXELS)
+        return renderLocalThumb(poster)
       }
-      return renderThumb(blob, THUMB_MAX_PIXELS)
+      return renderLocalThumb(blob)
     }
     const source = tile.kind === 'video' ? (tile.posterBlob ?? tile.blob) : tile.blob
-    return renderThumb(source, THUMB_MAX_PIXELS)
+    return renderLocalThumb(source)
   },
   attach: (id, blob) => {
     const tile = tiles.value.find((item) => item.id === id)
@@ -883,15 +888,18 @@ const localThumbs = new LocalThumbScheduler(thumbQueue, {
     tile.thumbUrl = URL.createObjectURL(blob)
     tile.thumbFailed = false
   },
-  settle: (id, outcome) => {
+  settle: (id, outcome, reason) => {
     const tile = tiles.value.find((item) => item.id === id)
     if (tile === undefined) return
-    // 失败要落到卡片上：网格显示可重试的失败占位，导入弹窗据此列文件名。
-    if (outcome === 'failed') tile.thumbFailed = true
+    // 失败要落到卡片上：网格显示可重试的失败占位并带原因，导入弹窗逐项列出。
+    if (outcome === 'failed') {
+      tile.thumbFailed = true
+      tile.thumbError = reason === '' ? '缩略图生成失败' : (reason ?? '缩略图生成失败')
+    }
     if (importPhase.value !== 'thumbs' || importWait === null) return
     if (!importIds.has(id)) return
     importDone.value += 1
-    if (outcome === 'failed') importFailures.value = [...importFailures.value, tile.name]
+    if (outcome === 'failed') importFailures.value = [...importFailures.value, { name: tile.name, reason: tile.thumbError ?? '缩略图生成失败' }]
     if (importDone.value >= importTotal.value) {
       const resume = importWait
       importWait = null
@@ -1162,13 +1170,14 @@ async function runThumbGate(seq: number, apply: () => void): Promise<void> {
     for (const tile of tiles.value) {
       if (tile.thumbUrl === '' && tile.thumbFailed !== true) {
         tile.thumbFailed = true
-        importFailures.value = [...importFailures.value, tile.name]
+        tile.thumbError = '生成超时，可重试'
+        importFailures.value = [...importFailures.value, { name: tile.name, reason: '生成超时，可重试' }]
       }
     }
     const resume = importWait
     importWait = null
     resume?.()
-  }, 120_000)
+  }, thumbGateTimeout(importTotal.value))
   await waiting
   if (seq !== importSeq) return
   if (importTimer !== undefined) {
@@ -1192,9 +1201,17 @@ function retryImportFailures(): void {
   void runThumbGate(importSeq, () => {
     for (const tile of failed) {
       tile.thumbFailed = false
+      tile.thumbError = ''
       queueLocalThumb(tile)
     }
   })
+}
+
+// continueWithFailures 失败项不阻塞整体：保留可重试占位直接进入编辑详情。
+function continueWithFailures(): void {
+  importFailures.value = []
+  finishImport()
+  message.value = '已带占位继续，失败项可在网格中逐项重试'
 }
 
 // removeImportFailures 移除生成不出小图的项后继续：保留其余媒体进入编辑详情。
@@ -2734,6 +2751,7 @@ onBeforeUnmount(() => {
         :problems="importProblems"
         @retry="retryImportFailures"
         @remove-failed="removeImportFailures"
+        @continue-failed="continueWithFailures"
         @cancel="cancelImport"
       />
 

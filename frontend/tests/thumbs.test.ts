@@ -16,6 +16,7 @@ import {
   shouldWaitExplicit,
   readWithinBudget,
   withTimeout,
+  thumbGateTimeout,
 } from '../src/utils/thumbs.ts'
 import { isVideoBlob } from '../src/utils/video-frame.ts'
 
@@ -403,14 +404,27 @@ test('解码前只读文件头取宽高', async () => {
   assert.equal(await readImageSize(new Blob([new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])])), null)
 })
 
-test('超出像素预算的源图在解码前被拦下', async () => {
-  assert.equal(pixelBudgetExceeded({ width: 8000, height: 6000 }), true)
+test('小图像素预算与上传压缩对齐，48MP 手机照可通过', async () => {
+  assert.equal(pixelBudgetExceeded({ width: 8000, height: 6000 }), false)
+  assert.equal(pixelBudgetExceeded({ width: 12000, height: 9000 }), true)
   assert.equal(pixelBudgetExceeded({ width: 4032, height: 3024 }), false)
   assert.equal(pixelBudgetExceeded(null), false)
-  await assert.rejects(async () => assertDecodable(pngBlob(9000, 7000)))
+  // 48MP 返回宽高供降采样；超过 1 亿像素仍在解码前拦下。
+  assert.deepEqual(await assertDecodable(pngBlob(8000, 6000)), { width: 8000, height: 6000 })
+  await assert.rejects(async () => assertDecodable(pngBlob(12000, 9000)))
   await assert.doesNotReject(async () => assertDecodable(pngBlob(1200, 900)))
-  // 读不出尺寸时同样跳过：否则上限拦不住未知格式。
-  await assert.rejects(async () => assertDecodable(new Blob([new Uint8Array([9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9])])))
+  // 读不出尺寸时按格式/损坏处理，并给出可操作原因。
+  await assert.rejects(
+    async () => assertDecodable(new Blob([new Uint8Array([9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9])])),
+    /转为 JPG\/PNG\/WebP/,
+  )
+})
+
+test('导入闸门超时按张数放宽，大批量不再固定 120 秒', () => {
+  assert.equal(thumbGateTimeout(0), 120_000)
+  assert.equal(thumbGateTimeout(10), 120_000)
+  assert.equal(thumbGateTimeout(105), 315_000)
+  assert.equal(thumbGateTimeout(1000), 600_000)
 })
 
 test('尺寸无法确认时跳过生成，队列继续处理下一项', async () => {

@@ -160,13 +160,14 @@ function moveBy(index: number, delta: number): void {
             @click="item.kind === 'video' ? emit('preview', item.id) : toggleReveal(item)"
           />
         </template>
-        <div v-else-if="item.thumbFailed" class="flex h-full w-full flex-col items-center justify-center gap-1 px-2 text-center text-[11px] leading-tight text-muted">
+        <div v-else-if="item.thumbFailed" class="flex h-full w-full flex-col items-center justify-center gap-1 px-2 text-center text-[11px] leading-tight text-muted" :title="item.thumbError">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" class="h-5 w-5" aria-hidden="true">
             <rect x="3.5" y="5" width="17" height="14" rx="2.5" />
             <path d="M3.5 15l4.5-4 4 3.5 3-2.5 5.5 4" stroke-linecap="round" stroke-linejoin="round" />
             <path d="m4 4 16 16" stroke-linecap="round" />
           </svg>
           <span>{{ item.missingSource ? '原件缺失' : '缩略图生成失败' }}</span>
+          <span v-if="!item.missingSource && item.thumbError" class="line-clamp-2 px-1 text-[10px] text-muted/80">{{ item.thumbError }}</span>
           <button
             v-if="item.missingSource !== true"
             type="button"
