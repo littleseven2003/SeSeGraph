@@ -151,6 +151,21 @@ const result = ref<ConnectionResult | null>(null)
 // activeSection 是滚动高亮项；页面全量平铺，不再隐藏未激活的分组。
 const activeSection = ref('telegram')
 
+// 设置导航与锚点偏移按真实全站顶栏高度计算，避免 390px 下被顶栏盖住。
+const navTop = ref(118)
+const anchorOffset = ref(144)
+const pillNav = ref<HTMLElement | null>(null)
+function measureChrome(): void {
+  const header = document.querySelector('header')
+  const headerHeight = header === null ? 0 : Math.round(header.getBoundingClientRect().height)
+  const pill = pillNav.value
+  const pillHeight = pill !== null && window.getComputedStyle(pill).display !== 'none'
+    ? Math.round(pill.getBoundingClientRect().height)
+    : 0
+  navTop.value = headerHeight
+  anchorOffset.value = pillHeight > 0 ? headerHeight + pillHeight + 12 : 144
+}
+
 // 统一控件样式，避免同一页里 h-8/h-9/h-11 与 rounded-lg/rounded-xl 混用。
 const INPUT_CLASS = 'mt-1 h-10 w-full rounded-lg border border-line-control bg-canvas px-3 text-sm outline-none transition focus:border-brand focus:bg-surface disabled:opacity-60'
 const INPUT_CLASS_INLINE = 'mt-1 h-10 rounded-lg border border-line-control bg-canvas px-3 text-sm outline-none transition focus:border-brand focus:bg-surface disabled:opacity-60'
@@ -334,8 +349,19 @@ function addBotDraft(): void {
   botDraft.value.push({ bot_id: 0, alias: '', token: '', status: 'ok' })
 }
 
+// removedBots 暂存草稿中移除的行，保存前可撤销。
+const removedBots = ref<{ bot: { bot_id: number; alias: string; token: string; status: string }; index: number }[]>([])
+
 function removeBotDraft(index: number): void {
-  botDraft.value.splice(index, 1)
+  const [bot] = botDraft.value.splice(index, 1)
+  if (bot !== undefined) removedBots.value.push({ bot, index })
+}
+
+// undoBotRemoval 按原位置放回最近一次移除的行，撤销不触发任何请求。
+function undoBotRemoval(): void {
+  const last = removedBots.value.pop()
+  if (last === undefined) return
+  botDraft.value.splice(Math.min(last.index, botDraft.value.length), 0, last.bot)
 }
 
 // toggleBotDraft 在草稿里切换停用／启用；停用只退出新写入，已有图片仍可读。
@@ -376,6 +402,39 @@ function applyView(next: SettingsView): void {
   form.proxyTelegraph = next.proxy.telegraph_enabled
   form.metaFilenames = next.meta.filenames.join(', ')
   form.metaParseMode = next.meta.parse_mode
+}
+
+// applySubmittedFields 只把本次提交的字段写回草稿：回包期间其他卡片的新输入保持原样。
+function applySubmittedFields(next: SettingsView, patch: SettingsPatch): void {
+  view.value = next
+  if (patch.telegram !== undefined) form.channelId = next.telegram.channel_id
+  if (patch.telegraph !== undefined) {
+    form.authorName = next.telegraph.author_name
+    form.pathMode = next.telegraph.path_mode
+  }
+  if (patch.proxy !== undefined) {
+    form.proxyMode = next.proxy.mode
+    form.proxyTelegram = next.proxy.telegram_enabled
+    form.proxyTelegraph = next.proxy.telegraph_enabled
+    form.proxyUrl = ''
+  }
+  if (patch.upload !== undefined) form.defaultMode = next.upload.default_mode
+  if (patch.traffic !== undefined) {
+    form.alertGB = bytesToGB(next.traffic.alert_bytes)
+    form.limitGB = bytesToGB(next.traffic.limit_bytes)
+  }
+  if (patch.backup !== undefined) {
+    form.backupEnabled = next.backup.enabled
+    form.backupTime = next.backup.time
+    form.backupKeep = String(next.backup.keep)
+  }
+  if (patch.media_thumbs !== undefined) {
+    form.thumbGB = String(Math.round((next.media_thumbs.limit_bytes / (1 << 30)) * 10) / 10)
+  }
+  if (patch.meta !== undefined) {
+    form.metaFilenames = next.meta.filenames.join(', ')
+    form.metaParseMode = next.meta.parse_mode
+  }
 }
 
 // applyUploadConcurrency 保存本地偏好，属于本机性能选项，不进服务端配置。
@@ -425,6 +484,7 @@ function credentialErrorText(field: CredentialField): string {
 
 async function submitCredentials(): Promise<void> {
   if (credentialSubmitting.value) return
+  if (!window.confirm('修改账号后当前登录会失效，需要用新凭据重新登录。确定继续？')) return
   credentialError.value = ''
   credentialNote.value = ''
   const errors = credentialErrors(credentialForm)
@@ -632,37 +692,6 @@ function failText(cause: unknown): { message: string; fields: string[] } {
 }
 
 
-// restorePendingDraft 把本次没有提交的组还原成保存前的输入，保留未保存草稿。
-function restorePendingDraft(before: typeof form, patch: SettingsPatch): void {
-  if (patch.telegram === undefined) form.channelId = before.channelId
-  if (patch.telegraph === undefined) {
-    form.authorName = before.authorName
-    form.pathMode = before.pathMode
-  }
-  if (patch.proxy === undefined) {
-    form.proxyMode = before.proxyMode
-    form.proxyUrl = before.proxyUrl
-    form.proxyTelegram = before.proxyTelegram
-    form.proxyTelegraph = before.proxyTelegraph
-  }
-  if (patch.upload === undefined) form.defaultMode = before.defaultMode
-  if (patch.traffic === undefined) {
-    form.alertGB = before.alertGB
-    form.limitGB = before.limitGB
-  }
-  if (patch.backup === undefined) {
-    form.backupEnabled = before.backupEnabled
-    form.backupTime = before.backupTime
-    form.backupKeep = before.backupKeep
-  }
-  if (patch.media_thumbs === undefined) form.thumbGB = before.thumbGB
-  if (patch.meta === undefined) {
-    form.metaFilenames = before.metaFilenames
-    form.metaParseMode = before.metaParseMode
-  }
-}
-
-
 // botDraftChanged 判断 Bot 列表是否有未保存改动（别名、令牌、顺序、启停）。
 function botDraftChanged(): boolean {
   if (botDraft.value.length !== bots.value.length) return true
@@ -725,11 +754,18 @@ async function save(keys: SettingsPatchKey[]): Promise<void> {
     return
   }
 
+  // 保存前若删除了已有 Bot，先确认删除范围；取消不发请求。
+  if (telegramScope) {
+    const deleted = bots.value.filter((saved) => !botDraft.value.some((draft) => draft.bot_id === saved.bot_id)).length
+    if (deleted > 0 && !window.confirm(`将从 Bot 列表删除 ${deleted} 个 Bot，删除后其已上传媒体仍可读取。确定保存？`)) {
+      setCardStatus(cardKey, 'idle', '已取消保存')
+      return
+    }
+  }
   saving.value = true
   setCardStatus(cardKey, 'saving', '保存中…')
-  // 记下保存前的输入：本次没提交的组要把草稿还原回去，避免被服务端结果覆盖。
-  const pending = { ...form }
   try {
+    let next: SettingsView
     if (telegramScope) {
       // 频道与 Bot 列表一次提交：候选频道参与探测，失败不会留下半套配置。
       const saved = await saveTelegram(form.channelId.trim(), botDraft.value.map((bot, index) => ({
@@ -741,11 +777,14 @@ async function save(keys: SettingsPatchKey[]): Promise<void> {
       })))
       applyBots(saved.bots)
       botDraft.value = saved.bots.map((bot) => ({ bot_id: bot.bot_id, alias: bot.alias, token: '', status: bot.status }))
-      applyView(await fetchSettings())
+      removedBots.value = []
+      next = await fetchSettings()
+      // Bot 列表不在表单补丁里，仍按 Telegram 卡回填频道字段。
+      applySubmittedFields(next, { ...patch, telegram: patch.telegram ?? {} })
     } else {
-      applyView(await saveSettings(patch))
+      next = await saveSettings(patch)
+      applySubmittedFields(next, patch)
     }
-    restorePendingDraft(pending, patch)
     feedback.value = '设置已保存并立即生效'
     setCardStatus(cardKey, 'saved', '已保存并生效')
     void loadTraffic()
@@ -766,7 +805,7 @@ async function clearToken(): Promise<void> {
   saveError.value = ''
   feedback.value = ''
   try {
-    applyView(await saveSettings({ telegram: { token: '' } }))
+    applySubmittedFields(await saveSettings({ telegram: { token: '' } }), { telegram: { token: '' } })
     feedback.value = '已清除保存的 Bot Token'
     setCardStatus('telegram', 'saved', '已清除保存的 Bot Token')
   } catch (cause) {
@@ -782,12 +821,10 @@ async function clearProxy(): Promise<void> {
   saving.value = true
   saveError.value = ''
   feedback.value = ''
-  // 只清除已保存的代理地址，其他卡片还没提交的草稿按原样留在输入框里。
-  const pending = { ...form }
   try {
-    applyView(await saveSettings({ proxy: { url: '' } }))
+    // 只回填代理卡：其他卡片还没保存的草稿保持输入框里的原值。
+    applySubmittedFields(await saveSettings({ proxy: { url: '' } }), { proxy: { url: '' } })
     form.proxyUrl = ''
-    restorePendingDraft(pending, { proxy: { url: '' } })
     feedback.value = '已清除保存的代理地址'
     setCardStatus('proxy', 'saved', '已清除保存的代理地址')
   } catch (cause) {
@@ -925,6 +962,8 @@ function syncActiveFromScroll(): void {
 
 onMounted(() => {
   // 先挂监听再读设置：加载期间滚动和锚点已经可用，刷新也能回到地址里的位置。
+  void nextTick(measureChrome)
+  window.addEventListener('resize', measureChrome)
   window.addEventListener('scroll', onScroll, { passive: true })
   window.addEventListener('hashchange', followHash)
   void load().then(async () => {
@@ -942,6 +981,7 @@ onBeforeUnmount(() => {
   pendingJump = ''
   window.removeEventListener('scroll', onScroll)
   window.removeEventListener('hashchange', followHash)
+  window.removeEventListener('resize', measureChrome)
 })
 </script>
 
@@ -949,14 +989,16 @@ onBeforeUnmount(() => {
   <div class="min-h-full">
     <AppHeader />
 
-    <main class="mx-auto w-full max-w-[1120px] px-5 py-7">
+    <main class="mx-auto w-full max-w-[1120px] px-5 py-7" :style="{ '--settings-anchor': anchorOffset + 'px' }">
       <div class="mb-5">
         <h1 class="text-2xl font-semibold tracking-tight sm:text-3xl">设置</h1>
         <p class="mt-1 text-sm text-muted">图床、发布默认值与存储备份都在这里调整，保存后立即生效。</p>
       </div>
 
       <nav
-        class="sticky top-[56px] z-20 -mx-5 mb-4 flex gap-2 overflow-x-auto overscroll-x-contain border-b border-line bg-canvas/95 px-5 py-2 backdrop-blur-sm lg:hidden"
+        ref="pillNav"
+        class="sticky z-20 -mx-5 mb-4 flex gap-2 overflow-x-auto overscroll-x-contain border-b border-line bg-canvas/95 px-5 py-2 backdrop-blur-sm lg:hidden"
+        :style="{ top: navTop + 'px' }"
         aria-label="设置分组"
       >
         <a
@@ -1088,6 +1130,10 @@ onBeforeUnmount(() => {
                       </div>
                     </div>
                     <p v-if="botDraft.length === 0" class="text-xs text-muted">还没有配置额外 Bot，单 Bot 配置照常可用。</p>
+                    <div v-if="removedBots.length > 0" class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-canvas px-3 py-2 text-xs text-muted">
+                      <span>已移除 {{ removedBots.length }} 行草稿，保存前仍可撤回。</span>
+                      <button type="button" :class="BTN_SECONDARY" @click="undoBotRemoval">撤销移除</button>
+                    </div>
                   </div>
                 </div>
 
@@ -1318,7 +1364,7 @@ onBeforeUnmount(() => {
                     <label
                       v-for="option in UPLOAD_MODES"
                       :key="option.value"
-                      :class="[OPTION_CARD, form.defaultMode === option.value ? 'border-brand bg-brand-soft' : '']"
+                      :class="[OPTION_CARD, form.defaultMode === option.value ? 'border-brand bg-brand-soft' : '', managed(FIELD_UPLOAD_MODE) ? 'cursor-not-allowed opacity-60' : '']"
                     >
                       <input v-model="form.defaultMode" type="radio" name="default-mode" :value="option.value" :disabled="saving || managed(FIELD_UPLOAD_MODE)" class="h-6 w-6 shrink-0 accent-accent" />
                       <span>{{ option.label }}</span>

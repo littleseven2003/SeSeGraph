@@ -462,9 +462,25 @@ test('清除代理与缓存指标互不影响其他卡片草稿', () => {
   const view = readFileSync(new URL('../src/views/SettingsView.vue', import.meta.url), 'utf8')
   const start = view.indexOf('async function clearProxy')
   const body = view.slice(start, start + 900)
-  assert.ok(body.includes('const pending = { ...form }'), '先留其他卡片草稿')
-  assert.ok(body.includes('restorePendingDraft(pending, { proxy: { url: \'\' } })'), '只重置代理地址')
+  assert.ok(body.includes("applySubmittedFields(await saveSettings({ proxy: { url: '' } })"), '只回填代理卡')
+  assert.equal(view.includes('restorePendingDraft'), false, '不再整份覆盖回包')
   // 「当前上限」显示已生效值，草稿留在输入框里。
   assert.ok(view.includes('formatTrafficBytes(view?.media_thumbs.limit_bytes ?? 0)'), '当前上限取已生效值')
+})
+
+test('保存回包只回填已提交字段，危险操作有确认与撤回', () => {
+  const view = readFileSync(new URL('../src/views/SettingsView.vue', import.meta.url), 'utf8')
+  // 保存成功后只写回本次提交的字段，回包期间其他卡片的输入不被覆盖。
+  assert.ok(view.includes('function applySubmittedFields(next: SettingsView, patch: SettingsPatch)'), '按补丁回填')
+  assert.ok(view.includes('applySubmittedFields(next, patch)'), '普通保存按补丁回填')
+  assert.equal(view.includes('applyView(await saveSettings(patch))'), false, '保存成功不再整份覆盖')
+  // 账号修改先二次确认，Bot 草稿移除可撤回、保存删除前确认。
+  assert.ok(view.includes('修改账号后当前登录会失效'), '账号修改二次确认')
+  assert.ok(view.includes('function undoBotRemoval'), 'Bot 移除可撤回')
+  assert.ok(view.includes('将从 Bot 列表删除'), '保存删除前确认')
+  // 390px 导航与锚点使用同一个实际顶栏高度。
+  assert.ok(view.includes('function measureChrome'), '按真实顶栏测量')
+  assert.ok(view.includes(":style=\"{ top: navTop + 'px' }\""), '导航贴实际顶栏下沿')
+  assert.ok(view.includes("'--settings-anchor': anchorOffset + 'px'"), '锚点偏移同一份值')
 })
 

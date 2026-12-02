@@ -36,6 +36,7 @@ const titleId = computed(() => (props.id === '' ? undefined : props.id + '-title
   <section
     :id="id || undefined"
     class="scroll-mt-36 rounded-2xl bg-surface shadow-[0_1px_0_0_rgba(27,26,23,0.05)]"
+    style="scroll-margin-top: var(--settings-anchor, 9rem)"
     :class="tone === 'danger' ? 'ring-1 ring-danger/20' : ''"
     :aria-labelledby="titleId"
   >

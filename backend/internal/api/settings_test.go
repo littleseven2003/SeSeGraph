@@ -1128,3 +1128,42 @@ func TestSettingsUploadConcurrencyDefault(t *testing.T) {
 		t.Errorf("默认上传上限 = %v，期望 %d", upload["concurrency"], DefaultUploadConcurrency)
 	}
 }
+
+// TestSettingsUploadModeFromEnvironment 验证环境变量托管的默认画质只读：
+// 托管字段名与前端补丁键一致（post.upload_mode），修改返回 409。
+func TestSettingsUploadModeFromEnvironment(t *testing.T) {
+	env, _ := newSettingsEnv(t, settings.Env{UploadMode: "document"})
+	cookie := env.setup(t)
+
+	rec := env.do(t, http.MethodGet, "/api/settings", "", cookie)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("读取状态码 = %d", rec.Code)
+	}
+	var view struct {
+		Upload struct {
+			DefaultMode string `json:"default_mode"`
+			ModeSource  string `json:"mode_source"`
+		} `json:"upload"`
+		EnvManaged []string `json:"env_managed"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+		t.Fatalf("解析响应失败: %v", err)
+	}
+	if view.Upload.DefaultMode != "document" || view.Upload.ModeSource != settings.SourceEnv {
+		t.Errorf("默认画质 = %+v，期望 document/env", view.Upload)
+	}
+	found := false
+	for _, field := range view.EnvManaged {
+		if field == "post.upload_mode" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("env_managed = %v，期望包含 post.upload_mode", view.EnvManaged)
+	}
+
+	rec = env.do(t, http.MethodPut, "/api/settings", `{"upload":{"mode":"photo"}}`, cookie)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("状态码 = %d，期望 409，响应: %s", rec.Code, rec.Body.String())
+	}
+}
