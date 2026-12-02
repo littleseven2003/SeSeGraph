@@ -501,6 +501,47 @@ func applyEditDraftHandler(deps Deps) gin.HandlerFunc {
 	}
 }
 
+// setCompressedCountHandler 记录浏览器完成压缩的项数，关页后任务页仍能看到实际进度。
+func setCompressedCountHandler(deps Deps) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		postID, parseErr := strconv.ParseInt(c.Param("id"), 10, 64)
+		if parseErr != nil || postID <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "帖子编号不合法"})
+			return
+		}
+		var req struct {
+			CompressedCount *int `json:"compressed_count"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil || req.CompressedCount == nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "缺少压缩项数"})
+			return
+		}
+		post, err := deps.Posts.Get(c.Request.Context(), postID)
+		if errors.Is(err, posts.ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "帖子不存在"})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "读取帖子失败"})
+			return
+		}
+		if post.Status != posts.StatusUploading {
+			c.JSON(http.StatusConflict, gin.H{"error": "当前状态不允许记录压缩进度"})
+			return
+		}
+		count := *req.CompressedCount
+		if count < 0 || count > post.ImageCount {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "压缩项数超出范围"})
+			return
+		}
+		if err := deps.Posts.SetCompressedCount(c.Request.Context(), postID, count); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "记录压缩进度失败"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"compressed_count": count})
+	}
+}
+
 // updateDraftMetaHandler 草稿阶段写回标题/说明/作者/画质/标签/封面序号（供预建草稿后补全再提交）。
 func updateDraftMetaHandler(deps Deps) gin.HandlerFunc {
 	return func(c *gin.Context) {

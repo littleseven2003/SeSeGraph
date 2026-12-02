@@ -210,3 +210,38 @@ func TestCreatePostRejectsOverlongTag(t *testing.T) {
 		t.Errorf("错误文案未说明标签长度: %s", rec.Body.String())
 	}
 }
+
+// TestSetCompressedCountPersists 验证压缩完成后可把已处理项数写回任务，
+// 关页后任务页/进度接口读到实际值而不是「未记录」。
+func TestSetCompressedCountPersists(t *testing.T) {
+	env := newTestEnv(t, testSetupToken)
+	cookie := env.setup(t)
+
+	rec := env.do(t, http.MethodPost, "/api/posts", validPostBody, cookie)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("建单状态码 = %d，响应: %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		ID int64 `json:"id"`
+	}
+	if err := decodeJSON(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("响应不是合法 JSON: %v", err)
+	}
+
+	rec = env.do(t, http.MethodPut, "/api/posts/"+strconv.FormatInt(created.ID, 10)+"/compressed-count", `{"compressed_count":2}`, cookie)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("记录压缩进度状态码 = %d，响应: %s", rec.Code, rec.Body.String())
+	}
+	stored, err := env.posts.Get(context.Background(), created.ID)
+	if err != nil {
+		t.Fatalf("读取帖子失败: %v", err)
+	}
+	if stored.CompressedCount == nil || *stored.CompressedCount != 2 {
+		t.Errorf("压缩项数 = %v，期望 2", stored.CompressedCount)
+	}
+
+	rec = env.do(t, http.MethodPut, "/api/posts/"+strconv.FormatInt(created.ID, 10)+"/compressed-count", `{"compressed_count":4}`, cookie)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("超出图片总数状态码 = %d，期望 400", rec.Code)
+	}
+}

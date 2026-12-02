@@ -21,6 +21,7 @@ import {
   pauseTask,
   publishPost,
   reorderImages,
+  reportCompressedCount,
   republishPost,
   resumeTask,
   retryPost,
@@ -322,12 +323,14 @@ const viewingTask = computed(() => snapshot.value !== null && tiles.value.length
 // receivedCount 与服务端口径一致：上传、入库与存频道失败都算服务端收到过。
 const receivedCount = computed(() => {
   const progress = serverProgress.value
-  if (progress === null) return uploadedCount.value
-  let received = 0
-  for (const image of progress.images) {
-    if (image.status === 'uploaded' || image.status === 'stored' || image.status === 'failed') received += 1
+  let serverReceived = 0
+  if (progress !== null) {
+    for (const image of progress.images) {
+      if (image.status === 'uploaded' || image.status === 'stored' || image.status === 'failed') serverReceived += 1
+    }
   }
-  return received
+  // 上传期间轮询有延迟：客户端逐项回包的结果先计入，取两者最大值，进度条不会停在旧快照。
+  return Math.max(uploadedCount.value, serverReceived)
 })
 
 const channelCount = computed(() => {
@@ -1550,13 +1553,16 @@ function applyServerProgress(progress: ServerProgress): void {
   serverProgress.value = progress
   const next: Record<number, UploadStatus> = { ...statuses.value }
   for (const image of progress.images) {
+    const current = next[image.sort_order]
     if (image.status === 'stored') {
       next[image.sort_order] = 'stored'
     } else if (image.status === 'uploaded') {
-      next[image.sort_order] = 'uploaded'
+      // 已存入频道的项不因旧快照回退。
+      if (current !== 'stored') next[image.sort_order] = 'uploaded'
     } else if (image.status === 'failed') {
-      next[image.sort_order] = 'failed'
-    } else {
+      if (current !== 'uploaded' && current !== 'stored') next[image.sort_order] = 'failed'
+    } else if (current === undefined || current === 'pending') {
+      // 不把客户端刚标记为上传中的项降回 pending，避免进度条抖动。
       next[image.sort_order] = 'pending'
     }
   }
@@ -1851,6 +1857,8 @@ async function publish(intent: 'auto' | 'manual' = 'manual'): Promise<void> {
     }
     if (compression.summary !== '') message.value = compression.summary
     compressDone.value = tiles.value.length
+    // 压缩完成即写回服务端，关页后任务页显示实际压缩数而不是「未记录」。
+    await reportCompressedCount(id, compressDone.value).catch(() => {})
 
     submitPhase.value = 'uploading'
     submitNote.value = `正在上传 ${tiles.value.length} 项媒体，已完成上传的项不会重复上传…`
@@ -1910,9 +1918,11 @@ async function runUpload(intent: 'auto' | 'manual', routeRound = initSeq): Promi
       return
     }
 
-    // 上传一开始就展示服务端进度，暂停与停止入口在首轮传输中即可用。
+    // 上传一开始就展示服务端进度，并立即启动轮询：不能等 commit 后，
+    // 否则整个上传期间弹窗只读建单时的旧快照，进度会停住或最后跳满。
     applyServerProgress(progress)
     phase.value = 'uploading'
+    startPolling(id)
     // 用开始上传时的列表生成队列，中途任何列表变化都不会影响已排定的请求。
     const queue = planUploadQueue(tiles.value.slice(), planned.plan.pending)
     // 受控并发：首错停止派发，已在途的请求收尾，全部成功才提交入队。
@@ -2293,6 +2303,8 @@ async function submitEdit(): Promise<void> {
     submitPhase.value = 'uploading'
     const taskFlow = detail.status === 'uploading' || detail.status === 'queued' || detail.status === 'publishing'
     if (taskFlow) {
+      // 编辑在途任务时同样写回压缩数，任务页刷新后不再显示「未记录」。
+      await reportCompressedCount(detail.id, compressDone.value).catch(() => {})
       let before = await fetchProgress(detail.id)
       if (routeRound !== initSeq) return
       // 在途任务先暂停并等 Worker 交还，避免与重排/补传互相覆盖。

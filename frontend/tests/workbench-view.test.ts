@@ -369,3 +369,14 @@ test('暂停/同步中任务走元信息+重排+补传，不进入已完成图�
   assert.ok(task.includes('after.status === \'uploading\' && running'), '只有运行中的上传任务才提交入队')
   assert.ok(task.includes('任务保持暂停'), '暂停任务保存后保持暂停')
 })
+
+test('上传进度逐项增长并在压缩完成后写回压缩数', () => {
+  // 上传期间轮询立即启动，并优先取客户端已上传数，避免只读建单旧快照。
+  assert.ok(source.includes('Math.max(uploadedCount.value, serverReceived)'), '上传进度取客户端与服务端最大值')
+  const uploadStart = source.indexOf("phase.value = 'uploading'\n    startPolling(id)")
+  assert.ok(uploadStart > 0, '上传开始即启动进度轮询')
+  assert.ok(source.includes('reportCompressedCount(id, compressDone.value)'), '新任务压缩完成后写回压缩数')
+  assert.ok(source.includes('reportCompressedCount(detail.id, compressDone.value)'), '编辑任务也写回压缩数')
+  // 轮询不得把客户端已标记上传/入库的项降回 pending。
+  assert.ok(source.includes('if (current !== \'stored\') next[image.sort_order] = \'uploaded\''), '服务端旧快照不降级已上传项')
+})

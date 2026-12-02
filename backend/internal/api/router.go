@@ -145,6 +145,7 @@ func NewRouter(deps Deps) *gin.Engine {
 	admin.POST("/posts/:id/media-thumbs/reset", mediaThumbResetHandler(deps))
 	admin.PUT("/posts/:id", limitBody(maxCreatePostBodyBytes), updatePostHandler(deps))
 	admin.PUT("/posts/:id/cover", limitBody(maxCreatePostBodyBytes), changeCoverHandler(deps))
+	admin.PUT("/posts/:id/compressed-count", limitBody(maxToggleBodyBytes), setCompressedCountHandler(deps))
 	admin.DELETE("/posts/:id", deletePostHandler(deps))
 	admin.PATCH("/posts/:id/toggle", limitBody(maxToggleBodyBytes), togglePostHandler(deps))
 	admin.GET("/stats/traffic", trafficHandler(deps))

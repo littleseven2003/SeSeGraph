@@ -385,6 +385,15 @@ export async function fetchMediaBlob(postId: number, sortOrder: number, signal?:
   return await response.blob()
 }
 
+// reportCompressedCount 把浏览器已完成的压缩项数写回任务，关页后任务页仍能看到实际进度。
+export async function reportCompressedCount(postId: number, compressedCount: number): Promise<void> {
+  await adminRequest(`/api/posts/${postId}/compressed-count`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ compressed_count: compressedCount }),
+  })
+}
+
 // commitPost 校验图片齐备并进入上传队列。
 export async function commitPost(postId: number, publishIntent?: 'auto' | '', uploadRound?: number): Promise<CommitResult> {
   // 草稿详情页可在此写入最终发布方式与当前上传轮次；过期轮次的提交会被后端 409 拒绝。

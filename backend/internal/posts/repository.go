@@ -741,6 +741,15 @@ func (r *Repository) UpdateDraftMeta(ctx context.Context, postID int64, title, d
 	return nil
 }
 
+// SetCompressedCount 记录浏览器已压缩的项数，供任务页在关页后显示真实压缩进度。
+// 只在仍处于上传中的任务上写入；调用方负责校验取值范围与任务状态。
+func (r *Repository) SetCompressedCount(ctx context.Context, postID int64, count int) error {
+	_, err := r.handle.ExecContext(ctx,
+		`UPDATE posts SET compressed_count = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = ?`,
+		count, postID, StatusUploading)
+	return err
+}
+
 // SetPublishIntent 在帖子仍处于上传中时写入发布意图，供提交入队时决定是否自动发布。
 // 草稿在详情页选择发布方式后、真正提交前调用；其它状态不覆盖，返回影响行数为 0 不视为错误。
 func (r *Repository) SetPublishIntent(ctx context.Context, postID int64, intent string) error {
