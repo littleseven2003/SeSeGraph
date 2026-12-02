@@ -20,18 +20,21 @@ test('四阶段进度卡不依赖已选图片，刷新后可继续发布或重�
   assert.ok(card > leftColumn && card < images, '进度卡排在媒体之前')
 })
 
-test('左媒体右表单：表单只出现一次，390px 顺排在媒体之后', () => {
+test('左表单左媒体右操作：元信息在已选媒体上方，表单只出现一次', () => {
   const aside = source.indexOf('<aside class="min-w-0 lg:sticky')
   assert.ok(aside > 0, '右栏在窄屏也参与顺排')
-  assert.ok(source.indexOf('<MetaPanel', aside) > 0, '右栏包含元信息面板')
-  // rc4 合并成一份表单：不再在左栏渲染第二份 MetaPanel 或第二份画质开关。
+  assert.equal(source.indexOf('<MetaPanel', aside), -1, '右栏不再包含元信息面板')
   assert.equal(source.indexOf('class="lg:hidden"'), -1, '不再有左栏隐藏副本')
   assert.equal((source.match(/<MetaPanel/g) ?? []).length, 1, '元信息表单只渲染一次')
+  const leftColumn = source.indexOf('<div class="min-w-0 space-y-4">')
+  const meta = source.indexOf('<MetaPanel', leftColumn)
+  const images = source.indexOf('已选媒体', leftColumn)
+  assert.ok(meta > leftColumn && meta < images, '元信息排在已选媒体之前')
   assert.ok(source.includes('lg:grid-cols-[minmax(0,1fr)_340px]'), '宽屏左媒体右表单')
   assert.ok(source.includes('aria-label="发布方式"'), '发布方式可切换')
   assert.ok(source.includes('上传后自动发布') && source.includes('仅存图集'), '两种发布方式文案')
   assert.ok(source.includes('{{ submitText }}'), '主按钮文案随场景切换')
-  assert.ok(source.indexOf('已选媒体') < source.indexOf('<aside'), 'DOM 顺序：媒体在前、表单在后')
+  assert.ok(source.indexOf('已选媒体') < source.indexOf('<aside'), 'DOM 顺序：媒体在前、操作在右侧栏')
   const mobileBar = source.indexOf('sticky bottom-0 z-30')
   assert.ok(source.indexOf('@click="submitFromWorkbench"', mobileBar) > 0, '手机底栏也是一键提交')
 })

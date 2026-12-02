@@ -2513,6 +2513,15 @@ onBeforeUnmount(() => {
               @stop="runControl('stop')"
             />
 
+            <MetaPanel
+              v-model="draft"
+              :meta-text="metaText"
+              :meta-source="metaSource"
+              :parse-default="metaParseMode"
+              :disabled="locked"
+              @error="pushError"
+            />
+
             <div class="flex flex-wrap items-end justify-between gap-3">
               <div class="min-w-0">
                 <h2 class="text-base font-semibold tracking-tight">已选媒体</h2>
@@ -2586,15 +2595,6 @@ onBeforeUnmount(() => {
                   <p v-if="coverBlurred" class="mt-0.5 text-[11px] text-muted">防社死模糊已开启，点按封面可临时揭开。</p>
                 </div>
               </section>
-
-              <MetaPanel
-                v-model="draft"
-                :meta-text="metaText"
-                :meta-source="metaSource"
-                :parse-default="metaParseMode"
-                :disabled="locked"
-                @error="pushError"
-              />
 
               <section class="rounded-2xl bg-surface p-3.5 shadow-[0_1px_0_0_rgba(27,26,23,0.05)]">
                 <ModeSwitch :mode="mode" :auto-compress="autoCompress" :disabled="!ready || locked" @select="setMode" @toggle-compress="onAutoCompress" />
