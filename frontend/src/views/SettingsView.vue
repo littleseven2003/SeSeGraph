@@ -27,6 +27,7 @@ import {
 } from '../api/settings.ts'
 import AppHeader from '../components/AppHeader.vue'
 import BackToTop from '../components/BackToTop.vue'
+import SettingsCard from '../components/settings/SettingsCard.vue'
 import {
   UPLOAD_CONCURRENCY_MAX,
   UPLOAD_CONCURRENCY_MIN,
@@ -150,19 +151,84 @@ const result = ref<ConnectionResult | null>(null)
 // activeSection 是滚动高亮项；页面全量平铺，不再隐藏未激活的分组。
 const activeSection = ref('telegram')
 
+// 统一控件样式，避免同一页里 h-8/h-9/h-11 与 rounded-lg/rounded-xl 混用。
+const INPUT_CLASS = 'mt-1 h-10 w-full rounded-lg border border-line-control bg-canvas px-3 text-sm outline-none transition focus:border-brand focus:bg-surface disabled:opacity-60'
+const INPUT_CLASS_INLINE = 'mt-1 h-10 rounded-lg border border-line-control bg-canvas px-3 text-sm outline-none transition focus:border-brand focus:bg-surface disabled:opacity-60'
+const SELECT_CLASS = 'mt-1 h-10 w-full rounded-lg border border-line-control bg-canvas px-3 text-sm outline-none transition focus:border-brand focus:bg-surface disabled:opacity-60'
+const BTN_PRIMARY = 'h-11 rounded-lg bg-brand px-4 text-xs font-medium text-brand-ink transition hover:bg-brand-strong disabled:opacity-60 sm:h-9'
+const BTN_SECONDARY = 'h-11 rounded-lg border border-line-control bg-surface px-3 text-xs font-medium text-ink transition hover:bg-canvas disabled:opacity-60 sm:h-9'
+const BTN_DANGER = 'h-11 rounded-lg border border-danger/30 bg-danger-soft/50 px-3 text-xs font-medium text-danger transition hover:bg-danger-soft disabled:opacity-60 sm:h-9'
+const BTN_MICRO = 'h-9 rounded-lg border border-line-control px-2 transition hover:bg-surface disabled:opacity-40 sm:h-8'
+const OPTION_CARD = 'flex min-h-11 cursor-pointer items-center gap-2.5 rounded-xl border border-line bg-canvas px-3 py-2.5 text-sm transition hover:border-ink/25 focus-within:border-brand'
+
+// 每张卡片各自的保存反馈，就近显示在底栏左侧，互不覆盖。
+type CardState = 'idle' | 'saving' | 'saved' | 'error'
+const cardStatus = reactive<Record<string, { state: CardState; message: string }>>({})
+const cardTimers: Record<string, number> = {}
+function statusOf(key: string): { state: CardState; message: string } {
+  if (cardStatus[key] === undefined) cardStatus[key] = { state: 'idle', message: '' }
+  return cardStatus[key]
+}
+function setCardStatus(key: string, state: CardState, message: string): void {
+  if (key === '') return
+  cardStatus[key] = { state, message }
+  window.clearTimeout(cardTimers[key])
+  if (state === 'saved') {
+    cardTimers[key] = window.setTimeout(() => {
+      if (cardStatus[key]?.state === 'saved') cardStatus[key] = { state: 'idle', message: '' }
+    }, 3000)
+  }
+}
+// cardKeyFor 按本次提交的字段组挑出对应卡片，一次保存只反馈在一张卡上。
+function cardKeyFor(keys: SettingsPatchKey[]): string {
+  const order: [SettingsPatchKey, string][] = [
+    ['telegram', 'telegram'],
+    ['telegraph', 'telegraph'],
+    ['proxy', 'proxy'],
+    ['meta', 'meta'],
+    ['upload', 'upload'],
+    ['traffic', 'traffic'],
+    ['backup', 'backup'],
+    ['media_thumbs', 'cache'],
+  ]
+  for (const [patchKey, card] of order) {
+    if (keys.includes(patchKey)) return card
+  }
+  return ''
+}
+// dirty 判断某组字段是否有未保存改动；Telegram 还要算上 Bot 列表草稿。
+function dirty(keys: SettingsPatchKey[]): boolean {
+  if (view.value === null) return false
+  if (keys.includes('telegram') && botDraftChanged()) return true
+  return hasPatch(changedPatch(view.value, form, keys))
+}
+// accountDirty 供账号卡显示未保存提醒。
+const accountDirty = computed(() =>
+  credentialForm.currentPassword !== '' || credentialForm.username !== '' ||
+  credentialForm.newPassword !== '' || credentialForm.confirmPassword !== '',
+)
+
 // 四组十项：桌面侧栏与手机横滑导航共用同一份顺序，锚点即区块 id。
+// 分组按「先配通链路 → 再定发帖习惯 → 后管存储维护 → 末置高危账号」排列。
 const SETTING_NAV: { id: string; label: string; group?: string; target: string }[] = [
   { id: 'telegram', label: 'Telegram 图床', group: '连接与发布', target: 'telegram' },
   { id: 'telegraph', label: 'Telegraph 发布', target: 'telegraph' },
   { id: 'proxy', label: '网络代理', target: 'proxy' },
   { id: 'check', label: '连通性自检', target: 'check' },
-  { id: 'meta', label: '元信息解析', group: '上传配置', target: 'meta' },
+  { id: 'meta', label: '元信息解析', group: '使用偏好', target: 'meta' },
   { id: 'upload', label: '上传默认', target: 'upload' },
-  { id: 'traffic', label: '流量看护', group: '运维与安全', target: 'traffic' },
+  { id: 'theme', label: '颜色模式', target: 'theme' },
+  { id: 'traffic', label: '流量看护', group: '存储与维护', target: 'traffic' },
   { id: 'maintenance', label: '备份与缓存', target: 'backup' },
-  { id: 'account', label: '账号安全', target: 'account' },
-  { id: 'theme', label: '颜色模式', group: '外观配置', target: 'theme' },
+  { id: 'account', label: '账号安全', group: '账号与安全', target: 'account' },
 ]
+
+// NAV_OF_TARGET 把卡片锚点反查回导航项：备份与缓存的两张子卡都归「备份与缓存」。
+const NAV_OF_TARGET: Record<string, string> = {
+  backup: 'maintenance',
+  cache: 'maintenance',
+  theme: 'theme',
+}
 
 // LEGACY_ANCHORS 让旧地址里的锚点落到新区块，直达具体卡片的位置另行映射。
 const LEGACY_ANCHORS: Record<string, string> = {
@@ -365,9 +431,11 @@ async function submitCredentials(): Promise<void> {
   credentialFieldErrors.value = errors
   if (hasCredentialErrors(errors)) {
     credentialError.value = '请检查标红的字段'
+    setCardStatus('account', 'error', credentialError.value)
     return
   }
   credentialSubmitting.value = true
+  setCardStatus('account', 'saving', '提交中…')
   try {
     await updateAdminCredentials({
       current_password: credentialForm.currentPassword,
@@ -380,6 +448,7 @@ async function submitCredentials(): Promise<void> {
     credentialForm.newPassword = ''
     credentialForm.confirmPassword = ''
     credentialNote.value = '账号已更新，请使用新凭据重新登录'
+    setCardStatus('account', 'saved', '账号已更新，请重新登录')
     reloginTimer = window.setTimeout(() => {
       void router.push({ name: 'login' })
     }, 1200)
@@ -395,6 +464,7 @@ async function submitCredentials(): Promise<void> {
     } else {
       credentialError.value = '修改账号失败，请稍后重试'
     }
+    setCardStatus('account', 'error', credentialError.value)
   } finally {
     credentialSubmitting.value = false
   }
@@ -427,14 +497,17 @@ async function runBackup(): Promise<void> {
   backing.value = true
   backupError.value = ''
   backupNote.value = ''
+  setCardStatus('backup', 'saving', '备份中…')
   try {
     const result = await triggerBackup()
     backupNote.value = result.warning !== undefined
       ? result.warning
       : '备份完成：' + result.name + '（' + formatTrafficBytes(result.size) + '）'
     await loadBackup()
+    setCardStatus('backup', 'saved', backupNote.value)
   } catch (cause) {
     backupError.value = cause instanceof SettingsError ? cause.message : '备份失败，请稍后重试'
+    setCardStatus('backup', 'error', backupError.value)
   } finally {
     backing.value = false
   }
@@ -604,6 +677,7 @@ function botDraftChanged(): boolean {
 async function save(keys: SettingsPatchKey[]): Promise<void> {
   if (view.value === null || saving.value) return
   if (keys.length === 0) return
+  const cardKey = cardKeyFor(keys)
   saveError.value = ''
   fieldErrors.value = []
   feedback.value = ''
@@ -613,46 +687,46 @@ async function save(keys: SettingsPatchKey[]): Promise<void> {
   const telegramScope = keys.includes('telegram')
   if (!hasPatch(patch) && !(telegramScope && botDraftChanged())) {
     feedback.value = '没有需要保存的改动'
+    setCardStatus(cardKey, 'saved', '没有需要保存的改动')
     return
   }
+  const invalid = (message: string, fields: string[]): void => {
+    saveError.value = message
+    fieldErrors.value = fields
+    setCardStatus(cardKey, 'error', message)
+  }
   if (patch.telegram?.channel_id !== undefined && channelInvalid(patch.telegram.channel_id)) {
-    saveError.value = '频道标识需为 @用户名 或数字编号'
-    fieldErrors.value = [FIELD_TELEGRAM_CHANNEL]
+    invalid('频道标识需为 @用户名 或数字编号', [FIELD_TELEGRAM_CHANNEL])
     return
   }
   if (patch.telegraph?.author_name !== undefined && Array.from(patch.telegraph.author_name).length > 100) {
-    saveError.value = '作者名不超过 100 字'
-    fieldErrors.value = [FIELD_TELEGRAPH_AUTHOR]
+    invalid('作者名不超过 100 字', [FIELD_TELEGRAPH_AUTHOR])
     return
   }
   if (patch.proxy?.url !== undefined && proxyURLInvalid(patch.proxy.url)) {
-    saveError.value = '代理地址需为 http://、https:// 或 socks5:// 格式'
-    fieldErrors.value = [FIELD_PROXY_URL]
+    invalid('代理地址需为 http://、https:// 或 socks5:// 格式', [FIELD_PROXY_URL])
     return
   }
   if (patch.traffic !== undefined && (gbToBytes(form.alertGB) === null || gbToBytes(form.limitGB) === null)) {
-    saveError.value = '流量阈值需为不小于 0 的 GB 数值'
-    fieldErrors.value = [FIELD_TRAFFIC_ALERT, FIELD_TRAFFIC_LIMIT]
+    invalid('流量阈值需为不小于 0 的 GB 数值', [FIELD_TRAFFIC_ALERT, FIELD_TRAFFIC_LIMIT])
     return
   }
   if (patch.backup !== undefined && backupTimeInvalid(form.backupTime)) {
-    saveError.value = '备份时刻格式为 HH:MM'
-    fieldErrors.value = [FIELD_BACKUP_TIME]
+    invalid('备份时刻格式为 HH:MM', [FIELD_BACKUP_TIME])
     return
   }
   const keep = Number(form.backupKeep)
   if (patch.backup !== undefined && (!Number.isInteger(keep) || keep < 1 || keep > 60)) {
-    saveError.value = '备份保留份数为 1–60 的整数'
-    fieldErrors.value = [FIELD_BACKUP_KEEP]
+    invalid('备份保留份数为 1–60 的整数', [FIELD_BACKUP_KEEP])
     return
   }
   if (patch.proxy !== undefined && proxyCustomNeedsURL(form.proxyMode, view.value.proxy.url_set, form.proxyUrl)) {
-    saveError.value = '自定义代理需要填写代理地址'
-    fieldErrors.value = [FIELD_PROXY_URL]
+    invalid('自定义代理需要填写代理地址', [FIELD_PROXY_URL])
     return
   }
 
   saving.value = true
+  setCardStatus(cardKey, 'saving', '保存中…')
   // 记下保存前的输入：本次没提交的组要把草稿还原回去，避免被服务端结果覆盖。
   const pending = { ...form }
   try {
@@ -673,12 +747,14 @@ async function save(keys: SettingsPatchKey[]): Promise<void> {
     }
     restorePendingDraft(pending, patch)
     feedback.value = '设置已保存并立即生效'
+    setCardStatus(cardKey, 'saved', '已保存并生效')
     void loadTraffic()
     void loadBackup()
   } catch (cause) {
     const failure = failText(cause)
     saveError.value = failure.message
     fieldErrors.value = failure.fields
+    setCardStatus(cardKey, 'error', failure.message)
   } finally {
     saving.value = false
   }
@@ -692,8 +768,10 @@ async function clearToken(): Promise<void> {
   try {
     applyView(await saveSettings({ telegram: { token: '' } }))
     feedback.value = '已清除保存的 Bot Token'
+    setCardStatus('telegram', 'saved', '已清除保存的 Bot Token')
   } catch (cause) {
     saveError.value = failText(cause).message
+    setCardStatus('telegram', 'error', saveError.value)
   } finally {
     saving.value = false
   }
@@ -711,8 +789,10 @@ async function clearProxy(): Promise<void> {
     form.proxyUrl = ''
     restorePendingDraft(pending, { proxy: { url: '' } })
     feedback.value = '已清除保存的代理地址'
+    setCardStatus('proxy', 'saved', '已清除保存的代理地址')
   } catch (cause) {
     saveError.value = failText(cause).message
+    setCardStatus('proxy', 'error', saveError.value)
   } finally {
     saving.value = false
   }
@@ -736,6 +816,7 @@ async function check(): Promise<void> {
 // pendingJump 短暂锁定主动跳转的选中项，防止平滑滚动途中高亮被沿途区块抢走。
 let pendingJump = ''
 let pendingTimer = 0
+let settleTimer = 0
 
 // anchorTarget 把地址里的锚点解析成实际元素 id：卡片锚点优先，其次是导航项与旧映射。
 function anchorTarget(raw: string): string {
@@ -751,7 +832,8 @@ function anchorTarget(raw: string): string {
 // navForTarget 找出元素所属的导航项，用于旧锚点与卡片锚点的高亮。
 function navForTarget(target: string): string {
   const item = SETTING_NAV.find((entry) => entry.target === target)
-  return item?.id ?? ''
+  if (item !== undefined) return item.id
+  return NAV_OF_TARGET[target] ?? ''
 }
 
 // followHash 在页面渲染后按地址定位一次，刷新、前进后退和旧链接都能落到同一位置。
@@ -790,15 +872,17 @@ function releaseJump(): void {
   window.clearTimeout(pendingTimer)
   pendingJump = ''
   syncActiveFromScroll()
+  // 字体与图片加载会改变页高，稍后再判一次，避免直达最后一张卡片时高亮回落。
+  window.clearTimeout(settleTimer)
+  settleTimer = window.setTimeout(() => {
+    if (pendingJump === '') syncActiveFromScroll()
+  }, 320)
 }
 
 // onScroll 跳转期间只等滚动静止，不按途中位置改高亮。
 function onScroll(): void {
-  if (pendingJump !== '') {
-    window.clearTimeout(pendingTimer)
-    pendingTimer = window.setTimeout(releaseJump, 200)
-    return
-  }
+  // 主动跳转期间按住选中项，等跳转与布局稳定后再交还，避免途中被沿途卡片抢走。
+  if (pendingJump !== '') return
   syncActiveFromScroll()
 }
 
@@ -828,8 +912,13 @@ function syncActiveFromScroll(): void {
     if (element === null) continue
     if (element.getBoundingClientRect().top - offset <= 0) current = item.id
   }
-  if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2) {
-    current = SETTING_NAV[SETTING_NAV.length - 1]?.id ?? current
+  if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 24) {
+    // 触底兜底：直达的卡片若仍完整可见，保留它的高亮，否则落到最后一项。
+    const activeItem = SETTING_NAV.find((item) => item.id === activeSection.value)
+    const activeEl = activeItem === undefined ? null : document.getElementById(activeItem.target)
+    const rect = activeEl === null ? null : activeEl.getBoundingClientRect()
+    const fullyVisible = rect !== null && rect.top >= -1 && rect.bottom <= window.innerHeight + 1
+    current = fullyVisible && activeItem !== undefined ? activeItem.id : (SETTING_NAV[SETTING_NAV.length - 1]?.id ?? current)
   }
   activeSection.value = current
 }
@@ -848,6 +937,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.clearTimeout(reloginTimer)
   window.clearTimeout(pendingTimer)
+  window.clearTimeout(settleTimer)
+  for (const timer of Object.values(cardTimers)) window.clearTimeout(timer)
   pendingJump = ''
   window.removeEventListener('scroll', onScroll)
   window.removeEventListener('hashchange', followHash)
@@ -863,7 +954,11 @@ onBeforeUnmount(() => {
         <h1 class="text-2xl font-semibold tracking-tight sm:text-3xl">设置</h1>
         <p class="mt-1 text-sm text-muted">图床、发布默认值与存储备份都在这里调整，保存后立即生效。</p>
       </div>
-      <nav class="mb-4 flex gap-2 overflow-x-auto overscroll-x-contain py-1 lg:hidden" aria-label="设置分组">
+
+      <nav
+        class="sticky top-[56px] z-20 -mx-5 mb-4 flex gap-2 overflow-x-auto overscroll-x-contain border-b border-line bg-canvas/95 px-5 py-2 backdrop-blur-sm lg:hidden"
+        aria-label="设置分组"
+      >
         <a
           v-for="item in SETTING_NAV"
           :key="'narrow-' + item.id"
@@ -879,112 +974,85 @@ onBeforeUnmount(() => {
           </span>
         </a>
       </nav>
+
       <div class="flex items-start gap-8">
-      <nav class="sticky top-24 hidden w-[184px] shrink-0 lg:block" aria-label="设置分组">
-        <ul class="space-y-0.5">
-          <li v-for="item in SETTING_NAV" :key="item.id">
-            <p v-if="item.group" class="px-3 pb-1 pt-3 text-[11px] font-medium text-muted/70 first:pt-0">{{ item.group }}</p>
-            <a
-              :href="'#' + item.id"
-              class="flex items-center gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-sm transition hover:bg-brand-soft/70 hover:text-ink"
-              @click="selectSection(item.id)"
-              :class="activeSection === item.id ? 'bg-brand-soft text-ink' : 'text-muted'"
-            >
-              <span
-                class="h-1.5 w-1.5 shrink-0 rounded-full transition"
-                :class="activeSection === item.id ? 'bg-brand' : 'bg-transparent'"
-                aria-hidden="true"
-              ></span>
-              {{ item.label }}
-            </a>
-          </li>
-        </ul>
+        <nav class="sticky top-24 hidden w-[200px] shrink-0 lg:block" aria-label="设置分组">
+          <ul class="space-y-0.5">
+            <li v-for="item in SETTING_NAV" :key="item.id">
+              <p v-if="item.group" class="px-3 pb-1 pt-3 text-[11px] font-medium text-muted/70 first:pt-0">{{ item.group }}</p>
+              <a
+                :href="'#' + item.id"
+                class="flex items-center gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-sm transition hover:bg-brand-soft/70 hover:text-ink"
+                @click="selectSection(item.id)"
+                :class="activeSection === item.id ? 'bg-brand-soft text-ink' : 'text-muted'"
+              >
+                <span
+                  class="h-1.5 w-1.5 shrink-0 rounded-full transition"
+                  :class="activeSection === item.id ? 'bg-brand' : 'bg-transparent'"
+                  aria-hidden="true"
+                ></span>
+                {{ item.label }}
+              </a>
+            </li>
+          </ul>
 
-        <div class="mt-4 border-t border-line pt-4">
-          <p class="text-xs leading-relaxed" aria-live="polite">
-            <span v-if="saveError !== ''" class="text-danger">{{ saveError }}</span>
-            <span v-else-if="feedback !== ''" class="text-accent">{{ feedback }}</span>
-            <span v-else class="text-muted">每张卡片单独保存；滚动切换不会改变提交范围。</span>
-          </p>
-        </div>
-      </nav>
+          <div class="mt-4 border-t border-line pt-4">
+            <p class="text-xs leading-relaxed text-muted">每张卡片单独保存；滚动切换不会改变提交范围。</p>
+          </div>
+        </nav>
 
-      <div class="min-w-0 max-w-[880px] flex-1">
-        <p v-if="loading" class="py-16 text-center text-sm text-muted">正在读取设置…</p>
+        <div class="min-w-0 max-w-[840px] flex-1">
+          <p v-if="loading" class="py-16 text-center text-sm text-muted">正在读取设置…</p>
 
-        <div v-else-if="loadError !== ''" class="rounded-2xl bg-surface px-4 py-10 text-center shadow-[0_1px_0_0_rgba(27,26,23,0.05)]">
-          <p class="text-sm text-danger">{{ loadError }}</p>
-          <button
-            type="button"
-            class="mt-3 h-11 rounded-xl border border-line px-3.5 text-sm font-medium text-muted transition hover:bg-canvas hover:text-ink"
-            @click="load"
-          >
-            重试
-          </button>
-        </div>
+          <div v-else-if="loadError !== ''" class="rounded-2xl bg-surface px-4 py-10 text-center shadow-[0_1px_0_0_rgba(27,26,23,0.05)]">
+            <p class="text-sm text-danger">{{ loadError }}</p>
+            <button type="button" :class="BTN_SECONDARY" class="mt-3" @click="load">重试</button>
+          </div>
 
-        <template v-else-if="view !== null">
-          <div class="space-y-8">
-            <div class="space-y-8">
-            <section id="telegram" class="scroll-mt-36">
-              <div class="flex items-center gap-2">
-                <h2 class="text-base font-semibold tracking-tight">Telegram 图床</h2>
-                <h2 class="text-base font-semibold tracking-tight">代理与自建</h2>
-              </div>
-              <p class="mt-1 text-xs text-muted">Bot 凭据与频道地址，保存后上传队列与图片网关立即使用新配置。</p>
-              <p class="mt-1 text-xs text-muted">代理走向、自建上游与连通性检测，保存后立即重建传输层。</p>
+          <div v-else-if="view !== null" class="space-y-10">
+            <!-- 连接与发布 -->
+            <section class="scroll-mt-36 space-y-4" aria-label="连接与发布">
+              <p class="text-xs font-semibold tracking-wide text-muted">连接与发布</p>
 
-              <div class="mt-3 space-y-3">
-                <div class="rounded-2xl bg-surface shadow-[0_1px_0_0_rgba(27,26,23,0.05)]">
-                  <div class="border-b border-line/70 px-5 py-4">
-                    <h3 class="text-sm font-semibold">Telegram 图床</h3>
-                    <p class="mt-1 text-xs text-muted">Bot 凭据统一在下方「Bot 列表」维护；这里只保留频道与上游地址。</p>
-                  </div>
-                  <div class="space-y-4 px-5 py-4">
-                    <label class="block">
-                      <span class="text-xs font-medium text-muted">频道标识</span>
-                      <input
-                        v-model="form.channelId"
-                        type="text"
-                        autocomplete="off"
-                        :disabled="saving || managed(FIELD_TELEGRAM_CHANNEL)"
-                        placeholder="@channel 或 -1001234567890"
-                        class="mt-1 h-11 w-full rounded-xl border border-line bg-canvas px-3 text-sm outline-none transition focus:border-ink/40 focus:bg-surface disabled:opacity-60"
-                        :class="fieldErrors.includes(FIELD_TELEGRAM_CHANNEL) ? 'border-danger' : ''"
-                      />
-                      <p v-if="fieldErrorText(FIELD_TELEGRAM_CHANNEL) !== ''" class="mt-1 text-xs text-danger">
-                        {{ fieldErrorText(FIELD_TELEGRAM_CHANNEL) }}
-                      </p>
-                      <p v-else-if="managed(FIELD_TELEGRAM_CHANNEL)" class="mt-1 text-xs text-muted">
-                        {{ ENV_MANAGED_HINT }}
-                      </p>
-                    </label>
+              <SettingsCard
+                id="telegram"
+                title="Telegram 图床"
+                desc="Bot 凭据与频道地址，保存后上传队列与图片网关立即使用新配置。"
+                :dirty="dirty(['telegram'])"
+                :state="statusOf('telegram').state"
+                :message="statusOf('telegram').message"
+              >
+                <label class="block">
+                  <span class="text-xs font-medium text-muted">频道标识</span>
+                  <input
+                    v-model="form.channelId"
+                    type="text"
+                    autocomplete="off"
+                    :disabled="saving || managed(FIELD_TELEGRAM_CHANNEL)"
+                    placeholder="@channel 或 -1001234567890"
+                    :class="[INPUT_CLASS, fieldErrors.includes(FIELD_TELEGRAM_CHANNEL) ? 'border-danger' : '']"
+                  />
+                  <p v-if="fieldErrorText(FIELD_TELEGRAM_CHANNEL) !== ''" class="mt-1 text-xs text-danger">
+                    {{ fieldErrorText(FIELD_TELEGRAM_CHANNEL) }}
+                  </p>
+                  <span v-else-if="managed(FIELD_TELEGRAM_CHANNEL)" class="mt-1 inline-flex rounded-md border border-line bg-canvas px-2 py-0.5 text-[11px] text-muted">环境变量托管</span>
+                </label>
 
-                    <div class="rounded-xl bg-canvas px-3 py-2.5">
-                      <p class="text-xs text-muted">上游地址</p>
-                      <p class="mt-0.5 text-sm">{{ endpointText(view.telegram.api_base_source) }}</p>
-                    </div>
-                  </div>
+                <div class="rounded-xl bg-canvas px-3 py-2.5">
+                  <p class="text-xs text-muted">上游地址</p>
+                  <p class="mt-0.5 text-sm">{{ endpointText(view.telegram.api_base_source) }}</p>
                 </div>
 
-                <div class="rounded-2xl bg-surface shadow-[0_1px_0_0_rgba(27,26,23,0.05)]">
-                  <div class="border-b border-line/70 px-5 py-4">
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 class="text-sm font-semibold">Bot 列表</h3>
-                        <p class="mt-1 text-xs text-muted">按顺序尝试，遇到账号受限自动换下一个；令牌只以掩码显示，留空表示沿用原值。</p>
-                      </div>
-                      <button
-                        type="button"
-                        :disabled="saving"
-                        class="h-9 rounded-lg border border-line px-3 text-xs font-medium text-muted transition hover:bg-canvas disabled:opacity-60"
-                        @click="addBotDraft"
-                      >
-                        添加 Bot
-                      </button>
+                <div class="border-t border-line/60 pt-4">
+                  <div class="flex flex-wrap items-start justify-between gap-2">
+                    <div class="min-w-0">
+                      <p class="text-sm font-medium">Bot 列表</p>
+                      <p class="mt-1 text-xs text-muted">按顺序尝试，账号受限自动换下一个；令牌只以掩码显示，留空沿用原值。</p>
                     </div>
+                    <button type="button" :disabled="saving" :class="BTN_SECONDARY" @click="addBotDraft">添加 Bot</button>
                   </div>
-                  <div class="space-y-3 px-5 py-4">
+
+                  <div class="mt-3 space-y-3">
                     <div v-for="(bot, index) in botDraft" :key="index" class="rounded-xl bg-canvas px-3 py-2.5">
                       <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
                         <input
@@ -992,14 +1060,16 @@ onBeforeUnmount(() => {
                           type="text"
                           autocomplete="off"
                           placeholder="别名，如 主力"
-                          class="h-9 w-full rounded-lg border border-line bg-surface px-2 text-xs outline-none transition focus:border-ink/40 sm:w-32"
+                          :class="INPUT_CLASS_INLINE"
+                          class="w-full sm:w-32"
                         />
                         <input
                           v-model="bot.token"
                           type="password"
                           autocomplete="off"
                           :placeholder="bot.bot_id > 0 ? maskedTokenOf(bot.bot_id) : '粘贴新的 Bot Token'"
-                          class="h-9 min-w-0 flex-1 rounded-lg border border-line bg-surface px-2 text-xs outline-none transition focus:border-ink/40"
+                          :class="INPUT_CLASS_INLINE"
+                          class="min-w-0 flex-1"
                         />
                       </div>
                       <div class="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted">
@@ -1008,818 +1078,278 @@ onBeforeUnmount(() => {
                         <span v-if="bot.bot_id > 0" :class="botStatusClass(bot.bot_id)">{{ statusTextOf(bot.bot_id) }}</span>
                         <span v-else>保存后按令牌识别</span>
                         <span class="ml-auto flex gap-1">
-                          <button
-                            type="button"
-                            :disabled="index === 0 || saving"
-                            class="h-8 rounded-lg border border-line px-2 transition hover:bg-surface disabled:opacity-40"
-                            @click="moveBotDraft(index, -1)"
-                          >
-                            上移
-                          </button>
-                          <button
-                            type="button"
-                            :disabled="index === botDraft.length - 1 || saving"
-                            class="h-8 rounded-lg border border-line px-2 transition hover:bg-surface disabled:opacity-40"
-                            @click="moveBotDraft(index, 1)"
-                          >
-                            下移
-                          </button>
-                          <button
-                            type="button"
-                            :disabled="saving"
-                            class="h-8 rounded-lg border border-line px-2 transition hover:bg-surface disabled:opacity-40"
-                            @click="toggleBotDraft(index)"
-                          >
+                          <button type="button" :disabled="index === 0 || saving" :class="BTN_MICRO" @click="moveBotDraft(index, -1)">上移</button>
+                          <button type="button" :disabled="index === botDraft.length - 1 || saving" :class="BTN_MICRO" @click="moveBotDraft(index, 1)">下移</button>
+                          <button type="button" :disabled="saving" :class="BTN_MICRO" @click="toggleBotDraft(index)">
                             {{ bot.status === 'paused' ? '启用' : '停用' }}
                           </button>
-                          <button
-                            type="button"
-                            :disabled="saving"
-                            class="h-8 rounded-lg border border-line px-2 text-danger transition hover:bg-surface disabled:opacity-40"
-                            @click="removeBotDraft(index)"
-                          >
-                            移除
-                          </button>
+                          <button type="button" :disabled="saving" :class="[BTN_MICRO, 'text-danger']" @click="removeBotDraft(index)">移除</button>
                         </span>
                       </div>
                     </div>
                     <p v-if="botDraft.length === 0" class="text-xs text-muted">还没有配置额外 Bot，单 Bot 配置照常可用。</p>
-                    <div class="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        :disabled="saving"
-                        class="h-9 rounded-lg border border-line px-3 text-xs font-medium text-muted transition hover:bg-canvas disabled:opacity-60"
-                        @click="addBotDraft"
-                      >
-                        添加 Bot
-                      </button>
-                      <button
-                        type="button"
-                        :disabled="saving"
-                        class="h-9 rounded-lg bg-brand px-3 text-xs font-medium text-brand-ink transition hover:bg-brand-strong disabled:opacity-60"
-                        @click="saveBotPool"
-                      >
-                        保存 Bot 列表
-                      </button>
-                    </div>
                   </div>
                 </div>
 
-                <div id="telegraph" class="scroll-mt-36 rounded-2xl bg-surface shadow-[0_1px_0_0_rgba(27,26,23,0.05)]">
-                  <div class="border-b border-line/70 px-5 py-4">
-                    <h3 class="text-sm font-semibold">Telegraph 发布</h3>
-                    <p class="mt-1 text-xs text-muted">发布页面的作者名由这里提供，令牌通过「申请账户」或环境变量写入。</p>
-                  </div>
-                  <div class="space-y-4 px-5 py-4">
-                    <label class="block">
-                      <span class="text-xs font-medium text-muted">作者名</span>
-                      <input
-                        v-model="form.authorName"
-                        type="text"
-                        autocomplete="off"
-                        :disabled="saving || managed(FIELD_TELEGRAPH_AUTHOR)"
-                        placeholder="留空则使用 Telegraph 默认作者"
-                        class="mt-1 h-11 w-full rounded-xl border border-line bg-canvas px-3 text-sm outline-none transition focus:border-ink/40 focus:bg-surface disabled:opacity-60"
-                        :class="fieldErrors.includes(FIELD_TELEGRAPH_AUTHOR) ? 'border-danger' : ''"
-                      />
-                      <p v-if="fieldErrorText(FIELD_TELEGRAPH_AUTHOR) !== ''" class="mt-1 text-xs text-danger">
-                        {{ fieldErrorText(FIELD_TELEGRAPH_AUTHOR) }}
-                      </p>
-                      <p v-else-if="managed(FIELD_TELEGRAPH_AUTHOR)" class="mt-1 text-xs text-muted">
-                        {{ ENV_MANAGED_HINT }}
-                      </p>
+                <template #hint>频道与 Bot 列表一次提交，探测失败不会落半套配置。</template>
+                <template #actions>
+                  <button type="button" :disabled="saving" :class="BTN_PRIMARY" @click="saveBotPool">保存频道与 Bot 列表</button>
+                </template>
+              </SettingsCard>
+
+              <SettingsCard
+                id="telegraph"
+                title="Telegraph 发布"
+                desc="发布页面的作者名由这里提供，令牌通过「申请账户」或环境变量写入。"
+                :dirty="dirty(['telegraph'])"
+                :state="statusOf('telegraph').state"
+                :message="statusOf('telegraph').message"
+              >
+                <label class="block">
+                  <span class="text-xs font-medium text-muted">作者名</span>
+                  <input
+                    v-model="form.authorName"
+                    type="text"
+                    autocomplete="off"
+                    :disabled="saving || managed(FIELD_TELEGRAPH_AUTHOR)"
+                    placeholder="留空则使用 Telegraph 默认作者"
+                    :class="[INPUT_CLASS, fieldErrors.includes(FIELD_TELEGRAPH_AUTHOR) ? 'border-danger' : '']"
+                  />
+                  <p v-if="fieldErrorText(FIELD_TELEGRAPH_AUTHOR) !== ''" class="mt-1 text-xs text-danger">
+                    {{ fieldErrorText(FIELD_TELEGRAPH_AUTHOR) }}
+                  </p>
+                  <span v-else-if="managed(FIELD_TELEGRAPH_AUTHOR)" class="mt-1 inline-flex rounded-md border border-line bg-canvas px-2 py-0.5 text-[11px] text-muted">环境变量托管</span>
+                </label>
+
+                <fieldset>
+                  <legend class="text-xs font-medium text-muted">链接生成方式</legend>
+                  <div class="mt-1 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <label
+                      v-for="option in PATH_MODES"
+                      :key="option.value"
+                      :class="[OPTION_CARD, form.pathMode === option.value ? 'border-brand bg-brand-soft' : '']"
+                    >
+                      <input v-model="form.pathMode" type="radio" name="path-mode" :value="option.value" :disabled="saving || managed(FIELD_TELEGRAPH_PATH_MODE)" class="h-6 w-6 shrink-0 accent-accent" />
+                      <span>{{ option.label }}</span>
                     </label>
+                  </div>
+                  <p class="mt-1 text-xs text-muted">只影响之后发起的发布，页面仍显示原标题；已发布页面链接不会改变。</p>
+                  <span v-if="managed(FIELD_TELEGRAPH_PATH_MODE)" class="mt-1 inline-flex rounded-md border border-line bg-canvas px-2 py-0.5 text-[11px] text-muted">环境变量托管</span>
+                </fieldset>
 
-                    <fieldset>
-                      <legend class="text-xs font-medium text-muted">链接生成方式</legend>
-                      <div class="mt-1 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        <label
-                          v-for="option in PATH_MODES"
-                          :key="option.value"
-                          class="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-xl border border-line bg-canvas px-3 py-2.5 text-sm transition hover:border-ink/25 focus-within:border-ink"
-                          :class="form.pathMode === option.value ? 'border-accent bg-accent-soft' : ''"
-                        >
-                          <input
-                            v-model="form.pathMode"
-                            type="radio"
-                            name="path-mode"
-                            :value="option.value"
-                            :disabled="saving || managed(FIELD_TELEGRAPH_PATH_MODE)"
-                            class="h-6 w-6 shrink-0 accent-accent"
-                          />
-                          <span>{{ option.label }}</span>
-                        </label>
-                      </div>
-                      <p class="mt-1 text-xs text-muted">
-                        只影响之后发起的发布，页面仍显示原标题；已发布页面链接不会改变。
-                      </p>
-                      <p v-if="managed(FIELD_TELEGRAPH_PATH_MODE)" class="mt-1 text-xs text-muted">{{ ENV_MANAGED_HINT }}</p>
-                    </fieldset>
-
-                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <div class="rounded-xl bg-canvas px-3 py-2.5">
-                        <p class="text-xs text-muted">访问令牌</p>
-                        <p class="mt-0.5 text-sm">{{ view.telegraph.token_set ? '已配置' : '未配置' }}</p>
-                      </div>
-                      <div class="rounded-xl bg-canvas px-3 py-2.5">
-                        <p class="text-xs text-muted">上游地址</p>
-                        <p class="mt-0.5 text-sm">{{ endpointText(view.telegraph.api_base_source) }}</p>
-                      </div>
-                    </div>
-
-                    <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-canvas px-3 py-2.5">
-                      <div class="min-w-0">
-                        <p class="text-xs text-muted">{{ telegraphAccountHint(telegraphState(), telegraphSubmitting) }}</p>
-                        <p v-if="telegraphError !== ''" class="mt-1 text-xs text-danger">{{ telegraphError }}</p>
-                        <p v-else-if="telegraphNote !== ''" class="mt-1 text-xs text-accent">{{ telegraphNote }}</p>
-                      </div>
-                      <button
-                        type="button"
-                        :disabled="telegraphAccountDisabled(telegraphState()) || telegraphSubmitting"
-                        class="h-11 shrink-0 rounded-xl border border-line px-3.5 text-sm font-medium text-muted transition hover:bg-surface hover:text-ink disabled:opacity-60"
-                        @click="requestTelegraphAccount"
-                      >
-                        {{ telegraphSubmitting ? '申请中…' : '申请账户' }}
-                      </button>
-                    </div>
-                    <div class="flex flex-wrap items-center justify-between gap-3 border-t border-line/60 pt-3">
-                      <span class="text-xs text-muted">只影响之后发起的发布。</span>
-                      <button
-                        type="button"
-                        class="h-9 rounded-lg bg-brand px-3 text-xs font-medium text-brand-ink transition hover:bg-brand-strong disabled:opacity-60"
-                        :disabled="saving"
-                        @click="save(['telegraph'])"
-                      >
-                        保存发布配置
-                      </button>
-                    </div>
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div class="rounded-xl bg-canvas px-3 py-2.5">
+                    <p class="text-xs text-muted">访问令牌</p>
+                    <p class="mt-0.5 text-sm">{{ view.telegraph.token_set ? '已配置' : '未配置' }}</p>
+                  </div>
+                  <div class="rounded-xl bg-canvas px-3 py-2.5">
+                    <p class="text-xs text-muted">上游地址</p>
+                    <p class="mt-0.5 text-sm">{{ endpointText(view.telegraph.api_base_source) }}</p>
                   </div>
                 </div>
 
-                <div id="proxy" class="scroll-mt-36 rounded-2xl bg-surface shadow-[0_1px_0_0_rgba(27,26,23,0.05)]">
-                  <div class="border-b border-line/70 px-5 py-4">
-                    <h3 class="text-sm font-semibold">网络代理</h3>
-                    <p class="mt-1 text-xs text-muted">
-                      分别控制两项上游是否经代理访问，保存后立即重建传输层。自定义地址可带账密，不会回显。
-                    </p>
+                <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-canvas px-3 py-2.5">
+                  <div class="min-w-0">
+                    <p class="text-xs text-muted">{{ telegraphAccountHint(telegraphState(), telegraphSubmitting) }}</p>
+                    <p v-if="telegraphError !== ''" class="mt-1 text-xs text-danger">{{ telegraphError }}</p>
+                    <p v-else-if="telegraphNote !== ''" class="mt-1 text-xs text-accent">{{ telegraphNote }}</p>
                   </div>
-                  <div class="space-y-4 px-5 py-4">
-                    <fieldset>
-                      <legend class="text-xs font-medium text-muted">代理模式</legend>
-                      <div class="mt-1 grid grid-cols-1 gap-2 sm:grid-cols-3">
-                        <label
-                          v-for="option in PROXY_MODES"
-                          :key="option.value"
-                          class="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-xl border border-line bg-canvas px-3 py-2.5 text-sm transition hover:border-ink/25 focus-within:border-ink"
-                          :class="form.proxyMode === option.value ? 'border-accent bg-accent-soft' : ''"
-                        >
-                          <input
-                            v-model="form.proxyMode"
-                            type="radio"
-                            name="proxy-mode"
-                            :value="option.value"
-                            :disabled="saving || managed(FIELD_PROXY_MODE)"
-                            class="h-6 w-6 shrink-0 accent-accent"
-                          />
-                          <span>{{ option.label }}</span>
-                        </label>
-                      </div>
-                      <p class="mt-1 text-xs text-muted">
-                        <template v-if="managed(FIELD_PROXY_MODE)">{{ ENV_MANAGED_HINT }}</template>
-                        <template v-else>当前生效：{{ proxyModeLabel(view.proxy.mode) }}</template>
-                      </p>
-                    </fieldset>
-
-                    <label class="block">
-                      <span class="text-xs font-medium text-muted">自定义代理地址</span>
-                      <div class="mt-1 flex items-center gap-2">
-                        <input
-                          v-model="form.proxyUrl"
-                          type="password"
-                          autocomplete="off"
-                          :disabled="saving || managed(FIELD_PROXY_URL)"
-                          :placeholder="proxyURLHint(view.proxy.url_set, view.proxy.mode)"
-                          class="h-11 min-w-0 flex-1 rounded-xl border border-line bg-canvas px-3 text-sm outline-none transition focus:border-ink/40 focus:bg-surface disabled:opacity-60"
-                          :class="fieldErrors.includes(FIELD_PROXY_URL) ? 'border-danger' : ''"
-                        />
-                        <button
-                          v-if="view.proxy.url_set && view.proxy.mode !== 'custom' && !managed(FIELD_PROXY_URL)"
-                          type="button"
-                          :disabled="saving"
-                          class="h-11 shrink-0 rounded-xl border border-line px-3 text-xs font-medium text-muted transition hover:bg-canvas disabled:opacity-60"
-                          @click="clearProxy"
-                        >
-                          清除
-                        </button>
-                      </div>
-                      <p v-if="fieldErrorText(FIELD_PROXY_URL) !== ''" class="mt-1 text-xs text-danger">
-                        {{ fieldErrorText(FIELD_PROXY_URL) }}
-                      </p>
-                      <p v-else-if="managed(FIELD_PROXY_URL)" class="mt-1 text-xs text-muted">{{ ENV_MANAGED_HINT }}</p>
-                      <p v-else class="mt-1 text-xs text-muted">
-                        {{ proxyURLText(view.proxy.url_set, view.proxy.url_source) }}；切回直连后才能清除已保存的地址。
-                      </p>
-                    </label>
-
-                    <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <label
-                        class="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-xl border border-line bg-canvas px-3 py-2.5 text-sm transition hover:border-ink/25 focus-within:border-ink"
-                      >
-                        <input
-                          v-model="form.proxyTelegram"
-                          type="checkbox"
-                          :disabled="saving || form.proxyMode === 'direct' || managed(FIELD_PROXY_TELEGRAM)"
-                          class="h-6 w-6 shrink-0 accent-accent"
-                        />
-                        <span>Telegram Bot API 走代理</span>
-                      </label>
-                      <label
-                        class="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-xl border border-line bg-canvas px-3 py-2.5 text-sm transition hover:border-ink/25 focus-within:border-ink"
-                      >
-                        <input
-                          v-model="form.proxyTelegraph"
-                          type="checkbox"
-                          :disabled="saving || form.proxyMode === 'direct' || managed(FIELD_PROXY_TELEGRAPH)"
-                          class="h-6 w-6 shrink-0 accent-accent"
-                        />
-                        <span>Telegraph API 走代理</span>
-                      </label>
-                    </div>
-                    <p class="text-xs text-muted">
-                      直连模式忽略上面的开关；跟随系统模式读取进程环境变量 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY。
-                    </p>
-                    <div class="flex flex-wrap items-center justify-between gap-3 border-t border-line/60 pt-3">
-                      <span class="text-xs text-muted">保存后立即重建传输层，已发布内容不受影响。</span>
-                      <button
-                        type="button"
-                        class="h-9 rounded-lg bg-brand px-3 text-xs font-medium text-brand-ink transition hover:bg-brand-strong disabled:opacity-60"
-                        :disabled="saving"
-                        @click="save(['proxy'])"
-                      >
-                        保存代理
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            <section id="check" class="scroll-mt-36">
-              <div class="flex items-center gap-2">
-                <h2 class="text-base font-semibold tracking-tight">连通性自检</h2>
-              </div>
-              <p class="mt-1 text-xs text-muted">并行检测 Bot 与频道权限、Telegraph 账户，只读请求，不发送任何内容。</p>
-
-              <div class="mt-3 rounded-2xl bg-surface shadow-[0_1px_0_0_rgba(27,26,23,0.05)]">
-                <div class="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-3.5">
-                  <p class="text-xs text-muted">保存设置后再检测，读到的是最新上游配置。</p>
-                  <button
-                    type="button"
-                    :disabled="checking"
-                    class="h-11 shrink-0 rounded-xl border border-line px-3.5 text-sm font-medium text-muted transition hover:bg-canvas hover:text-ink disabled:opacity-60"
-                    @click="check"
-                  >
-                    {{ checking ? '检测中…' : '开始检测' }}
+                  <button type="button" :disabled="telegraphAccountDisabled(telegraphState()) || telegraphSubmitting" :class="BTN_SECONDARY" @click="requestTelegraphAccount">
+                    {{ telegraphSubmitting ? '申请中…' : '申请账户' }}
                   </button>
                 </div>
-                <div class="px-5 py-4">
-                  <p v-if="checkError !== ''" class="text-xs text-danger">{{ checkError }}</p>
-                  <p v-else-if="result === null" class="text-xs text-muted">尚未检测。</p>
-                  <template v-else>
-                    <div class="space-y-2">
-                      <div
-                        v-for="item in [
-                          { name: 'Telegram', target: result.telegram },
-                          { name: 'Telegraph', target: result.telegraph },
-                        ]"
-                        :key="item.name"
-                        class="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-canvas px-3 py-2.5"
-                      >
-                        <div class="min-w-0">
-                          <p class="text-sm font-medium">{{ item.name }}</p>
-                          <p class="mt-0.5 text-xs text-muted">{{ item.target.detail }}</p>
-                        </div>
-                        <div class="flex items-center gap-3 text-xs">
-                          <span class="font-medium" :class="connectionTone(item.target.status)">
-                            {{ connectionLabel(item.target.status) }}
-                          </span>
-                          <span class="text-muted tnum">{{ connectionLatency(item.target) }}</span>
-                        </div>
+
+                <template #hint>只影响之后发起的发布。</template>
+                <template #actions>
+                  <button type="button" :disabled="saving" :class="BTN_PRIMARY" @click="save(['telegraph'])">保存发布配置</button>
+                </template>
+              </SettingsCard>
+
+              <SettingsCard
+                id="proxy"
+                title="网络代理"
+                desc="分别控制两项上游是否经代理访问，保存后立即重建传输层。自定义地址可带账密，不会回显。"
+                :dirty="dirty(['proxy'])"
+                :state="statusOf('proxy').state"
+                :message="statusOf('proxy').message"
+              >
+                <fieldset>
+                  <legend class="text-xs font-medium text-muted">代理模式</legend>
+                  <div class="mt-1 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <label
+                      v-for="option in PROXY_MODES"
+                      :key="option.value"
+                      :class="[OPTION_CARD, form.proxyMode === option.value ? 'border-brand bg-brand-soft' : '']"
+                    >
+                      <input v-model="form.proxyMode" type="radio" name="proxy-mode" :value="option.value" :disabled="saving || managed(FIELD_PROXY_MODE)" class="h-6 w-6 shrink-0 accent-accent" />
+                      <span>{{ option.label }}</span>
+                    </label>
+                  </div>
+                  <p class="mt-1 text-xs text-muted">
+                    <template v-if="managed(FIELD_PROXY_MODE)">环境变量托管，当前不可在此修改。</template>
+                    <template v-else>当前生效：{{ proxyModeLabel(view.proxy.mode) }}</template>
+                  </p>
+                </fieldset>
+
+                <label class="block">
+                  <span class="text-xs font-medium text-muted">自定义代理地址</span>
+                  <div class="mt-1 flex items-center gap-2">
+                    <input
+                      v-model="form.proxyUrl"
+                      type="password"
+                      autocomplete="off"
+                      :disabled="saving || managed(FIELD_PROXY_URL)"
+                      :placeholder="proxyURLHint(view.proxy.url_set, view.proxy.mode)"
+                      class="h-10 min-w-0 flex-1 rounded-lg border border-line-control bg-canvas px-3 text-sm outline-none transition focus:border-brand focus:bg-surface disabled:opacity-60"
+                      :class="fieldErrors.includes(FIELD_PROXY_URL) ? 'border-danger' : ''"
+                    />
+                    <button v-if="view.proxy.url_set && view.proxy.mode !== 'custom' && !managed(FIELD_PROXY_URL)" type="button" :disabled="saving" :class="BTN_SECONDARY" @click="clearProxy">清除</button>
+                  </div>
+                  <p v-if="fieldErrorText(FIELD_PROXY_URL) !== ''" class="mt-1 text-xs text-danger">{{ fieldErrorText(FIELD_PROXY_URL) }}</p>
+                  <span v-else-if="managed(FIELD_PROXY_URL)" class="mt-1 inline-flex rounded-md border border-line bg-canvas px-2 py-0.5 text-[11px] text-muted">环境变量托管</span>
+                  <p v-else class="mt-1 text-xs text-muted">{{ proxyURLText(view.proxy.url_set, view.proxy.url_source) }}；切回直连后才能清除已保存的地址。</p>
+                </label>
+
+                <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <label :class="OPTION_CARD">
+                    <input v-model="form.proxyTelegram" type="checkbox" :disabled="saving || form.proxyMode === 'direct' || managed(FIELD_PROXY_TELEGRAM)" class="h-6 w-6 shrink-0 accent-accent" />
+                    <span>Telegram Bot API 走代理</span>
+                  </label>
+                  <label :class="OPTION_CARD">
+                    <input v-model="form.proxyTelegraph" type="checkbox" :disabled="saving || form.proxyMode === 'direct' || managed(FIELD_PROXY_TELEGRAPH)" class="h-6 w-6 shrink-0 accent-accent" />
+                    <span>Telegraph API 走代理</span>
+                  </label>
+                </div>
+                <p class="text-xs text-muted">直连模式忽略上面的开关；跟随系统模式读取进程环境变量 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY。</p>
+
+                <template #hint>保存后立即重建传输层，已发布内容不受影响。</template>
+                <template #actions>
+                  <button type="button" :disabled="saving" :class="BTN_PRIMARY" @click="save(['proxy'])">保存代理</button>
+                </template>
+              </SettingsCard>
+
+              <SettingsCard
+                id="check"
+                title="连通性自检"
+                desc="并行检测 Bot 与频道权限、Telegraph 账户，只读请求，不发送任何内容。"
+              >
+                <template #header>
+                  <button type="button" :disabled="checking" :class="BTN_SECONDARY" @click="check">
+                    {{ checking ? '检测中…' : '开始检测' }}
+                  </button>
+                </template>
+                <p class="text-xs text-muted">保存设置后再检测，读到的是最新上游配置。</p>
+                <p v-if="checkError !== ''" class="text-xs text-danger">{{ checkError }}</p>
+                <p v-else-if="result === null" class="text-xs text-muted">尚未检测。</p>
+                <template v-else>
+                  <div class="space-y-2">
+                    <div
+                      v-for="item in [
+                        { name: 'Telegram', target: result.telegram },
+                        { name: 'Telegraph', target: result.telegraph },
+                      ]"
+                      :key="item.name"
+                      class="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-canvas px-3 py-2.5"
+                    >
+                      <div class="min-w-0">
+                        <p class="text-sm font-medium">{{ item.name }}</p>
+                        <p class="mt-0.5 text-xs text-muted">{{ item.target.detail }}</p>
+                      </div>
+                      <div class="flex items-center gap-3 text-xs">
+                        <span class="font-medium" :class="connectionTone(item.target.status)">{{ connectionLabel(item.target.status) }}</span>
+                        <span class="text-muted tnum">{{ connectionLatency(item.target) }}</span>
                       </div>
                     </div>
-                    <p class="mt-2 text-xs text-muted">{{ connectionSummary(result) }}</p>
-                  </template>
-                </div>
-              </div>
+                  </div>
+                  <p class="mt-2 text-xs text-muted">{{ connectionSummary(result) }}</p>
+                </template>
+              </SettingsCard>
             </section>
-            </div>
 
-            <div class="space-y-8">
-            <section id="defaults" class="scroll-mt-36">
-              <div class="flex items-center gap-2">
-                <h2 class="text-base font-semibold tracking-tight">发帖默认值</h2>
-              </div>
-              <p class="mt-1 text-xs text-muted">说明文件命中后自动预填标题与说明，工作台的解析方式默认按这里。</p>
+            <!-- 使用偏好 -->
+            <section class="scroll-mt-36 space-y-4" aria-label="使用偏好">
+              <p class="text-xs font-semibold tracking-wide text-muted">使用偏好</p>
 
-              <div class="mt-3 rounded-2xl bg-surface shadow-[0_1px_0_0_rgba(27,26,23,0.05)]">
-                <div class="space-y-4 px-5 py-4">
-                  <div id="meta" class="scroll-mt-36 space-y-4">
-                  <div>
-                    <label class="block text-xs font-medium text-muted" for="meta-filenames">说明文件名</label>
+              <SettingsCard
+                id="meta"
+                title="元信息解析"
+                desc="说明文件命中后自动预填标题与说明，工作台的解析方式默认按这里。"
+                :dirty="dirty(['meta'])"
+                :state="statusOf('meta').state"
+                :message="statusOf('meta').message"
+              >
+                <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <label class="block">
+                    <span class="text-xs font-medium text-muted" for="meta-filenames">说明文件名</span>
                     <input
                       id="meta-filenames"
                       v-model="form.metaFilenames"
                       type="text"
-                      class="mt-1 h-11 w-full rounded-xl border border-line bg-canvas px-3 text-sm outline-none transition focus:border-ink/40 focus:bg-surface"
+                      :class="INPUT_CLASS"
                       placeholder="info.txt, meta.txt, readme.txt"
                     />
                     <p class="mt-1 text-xs text-muted">多个文件名用逗号分隔，最多 10 个，匹配时不区分大小写。</p>
-                  </div>
-                  <div>
-                    <label class="block text-xs font-medium text-muted" for="meta-parse-mode">解析方式</label>
-                    <select
-                      id="meta-parse-mode"
-                      v-model="form.metaParseMode"
-                      class="mt-1 h-11 w-full rounded-xl border border-line bg-canvas px-3 text-sm outline-none transition focus:border-ink/40 focus:bg-surface"
-                    >
+                  </label>
+                  <label class="block">
+                    <span class="text-xs font-medium text-muted" for="meta-parse-mode">解析方式</span>
+                    <select id="meta-parse-mode" v-model="form.metaParseMode" :class="SELECT_CLASS">
                       <option value="first-line">首行标题 + 其余正文</option>
                       <option value="key-value">键值匹配</option>
                     </select>
-                  </div>
-                  <div class="flex flex-wrap items-center justify-between gap-3 border-t border-line/60 pt-3">
-                    <span class="text-xs text-muted">只影响说明文件解析，不改动已发布内容。</span>
-                    <button
-                      type="button"
-                      class="h-9 rounded-lg bg-brand px-3 text-xs font-medium text-brand-ink transition hover:bg-brand-strong disabled:opacity-60"
-                      :disabled="saving"
-                      @click="save(['meta'])"
-                    >
-                      保存元信息
-                    </button>
-                  </div>
-                  </div>
-
-                  <div id="upload" class="scroll-mt-36 space-y-4 border-t border-line/60 pt-4">
-                  <fieldset>
-                    <legend class="text-xs font-medium text-muted">默认画质</legend>
-                    <div class="mt-1 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <label
-                        v-for="option in UPLOAD_MODES"
-                        :key="option.value"
-                        class="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-xl border border-line bg-canvas px-3 py-2.5 text-sm transition hover:border-ink/25 focus-within:border-ink"
-                        :class="form.defaultMode === option.value ? 'border-accent bg-accent-soft' : ''"
-                      >
-                        <input
-                          v-model="form.defaultMode"
-                          type="radio"
-                          name="default-mode"
-                          :value="option.value"
-                          :disabled="saving || managed(FIELD_UPLOAD_MODE)"
-                          class="h-6 w-6 shrink-0 accent-accent"
-                        />
-                        <span>{{ option.label }}</span>
-                      </label>
-                    </div>
-                    <p v-if="managed(FIELD_UPLOAD_MODE)" class="mt-1 text-xs text-muted">{{ ENV_MANAGED_HINT }}</p>
-                    <p class="mt-1 text-xs text-muted">新任务默认使用该画质，单帖仍可在工作台覆盖；续传沿用原任务的画质。</p>
-                  </fieldset>
-                  <label class="block">
-                    <span class="text-xs font-medium text-muted">同时上传数</span>
-                    <select
-                      v-model="form.uploadConcurrency"
-                      class="mt-1 h-11 w-full rounded-xl border border-line bg-canvas px-3 text-sm outline-none transition focus:border-ink/40 focus:bg-surface sm:w-56"
-                      @change="applyUploadConcurrency"
-                    >
-                      <option v-for="count in 4" :key="count" :value="String(count)">{{ count }} 路</option>
-                    </select>
-                    <p class="mt-1 text-xs text-muted">
-                      每轮同时上传的图片数，范围 {{ UPLOAD_CONCURRENCY_MIN }}–{{ UPLOAD_CONCURRENCY_MAX }} 路，默认 2 路；服务端上限 {{ uploadCap }} 路，超出时按上限派发，调整后下一轮上传生效。
-                    </p>
                   </label>
-                  <div class="flex flex-wrap items-center justify-between gap-3 border-t border-line/60 pt-3">
-                    <span class="text-xs text-muted">默认画质保存后影响新任务；同时上传数本机即时生效。</span>
-                    <button
-                      type="button"
-                      class="h-9 rounded-lg bg-brand px-3 text-xs font-medium text-brand-ink transition hover:bg-brand-strong disabled:opacity-60"
-                      :disabled="saving"
-                      @click="save(['upload'])"
+                </div>
+                <template #hint>只影响说明文件解析，不改动已发布内容。</template>
+                <template #actions>
+                  <button type="button" :disabled="saving" :class="BTN_PRIMARY" @click="save(['meta'])">保存元信息</button>
+                </template>
+              </SettingsCard>
+
+              <SettingsCard
+                id="upload"
+                title="上传默认"
+                desc="新任务默认的画质与同时上传数，单帖仍可在工作台覆盖。"
+                :dirty="dirty(['upload'])"
+                :state="statusOf('upload').state"
+                :message="statusOf('upload').message"
+              >
+                <fieldset>
+                  <legend class="text-xs font-medium text-muted">默认画质</legend>
+                  <div class="mt-1 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <label
+                      v-for="option in UPLOAD_MODES"
+                      :key="option.value"
+                      :class="[OPTION_CARD, form.defaultMode === option.value ? 'border-brand bg-brand-soft' : '']"
                     >
-                      保存上传默认
-                    </button>
-                  </div>
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            </div>
-
-
-            <div class="space-y-8">
-            <section id="traffic" class="scroll-mt-36">
-              <div class="flex items-center gap-2">
-                <h2 class="text-base font-semibold tracking-tight">流量看护</h2>
-              </div>
-              <p class="mt-1 text-xs text-muted">按自然月统计图片出站流量，达到阈值提醒或熔断。</p>
-
-              <div class="mt-3 space-y-3">
-                <div class="rounded-2xl bg-surface shadow-[0_1px_0_0_rgba(27,26,23,0.05)]">
-                  <div class="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-3.5">
-                    <h3 class="text-sm font-semibold">流量看护</h3>
-                    <button
-                      type="button"
-                      class="h-11 shrink-0 rounded-xl border border-line px-3.5 text-sm font-medium text-muted transition hover:bg-canvas hover:text-ink"
-                      @click="loadTraffic"
-                    >
-                      刷新
-                    </button>
-                  </div>
-                  <div class="space-y-4 px-5 py-4">
-                    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                      <label class="block">
-                        <span class="text-xs font-medium text-muted">月流量预警（GB）</span>
-                        <input
-                          v-model="form.alertGB"
-                          type="number"
-                          min="0"
-                          step="0.1"
-                          :disabled="saving || managed(FIELD_TRAFFIC_ALERT)"
-                          placeholder="留空表示关闭"
-                          class="mt-1 h-11 w-full rounded-xl border border-line bg-canvas px-3 text-sm outline-none transition focus:border-ink/40 focus:bg-surface disabled:opacity-60"
-                          :class="fieldErrors.includes(FIELD_TRAFFIC_ALERT) ? 'border-danger' : ''"
-                        />
-                        <p v-if="managed(FIELD_TRAFFIC_ALERT)" class="mt-2 text-xs leading-relaxed text-muted">{{ ENV_MANAGED_HINT }}</p>
-                        <p v-else class="mt-2 text-xs leading-relaxed text-muted">达到预警值只提醒，不断开图片访问。</p>
-                      </label>
-                      <label class="block">
-                        <span class="text-xs font-medium text-muted">月流量硬上限（GB）</span>
-                        <input
-                          v-model="form.limitGB"
-                          type="number"
-                          min="0"
-                          step="0.1"
-                          :disabled="saving || managed(FIELD_TRAFFIC_LIMIT)"
-                          placeholder="留空表示不熔断"
-                          class="mt-1 h-11 w-full rounded-xl border border-line bg-canvas px-3 text-sm outline-none transition focus:border-ink/40 focus:bg-surface disabled:opacity-60"
-                          :class="fieldErrors.includes(FIELD_TRAFFIC_LIMIT) ? 'border-danger' : ''"
-                        />
-                        <p v-if="managed(FIELD_TRAFFIC_LIMIT)" class="mt-2 text-xs leading-relaxed text-muted">{{ ENV_MANAGED_HINT }}</p>
-                        <p v-else class="mt-2 text-xs leading-relaxed text-muted">达到硬上限后图片网关返回 503，次月自动恢复。</p>
-                      </label>
-                    </div>
-                    <p class="mt-2 text-xs leading-relaxed text-muted">保存后立即生效，当前月份计数保持不变。</p>
-
-                    <p v-if="trafficError !== ''" class="text-xs text-danger">{{ trafficError }}</p>
-                    <p v-else-if="traffic === null" class="text-xs text-muted">尚未读取。</p>
-                    <template v-else>
-                      <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                        <div class="rounded-xl bg-canvas px-3 py-2.5">
-                          <p class="text-xs text-muted">本月出站</p>
-                          <p class="mt-0.5 text-sm font-medium tnum">{{ formatTrafficBytes(traffic.bytes_out) }}</p>
-                        </div>
-                        <div class="rounded-xl bg-canvas px-3 py-2.5">
-                          <p class="text-xs text-muted">统计月份</p>
-                          <p class="mt-0.5 text-sm font-medium tnum">{{ traffic.month }}</p>
-                        </div>
-                        <div class="rounded-xl bg-canvas px-3 py-2.5">
-                          <p class="text-xs text-muted">状态</p>
-                          <p
-                            class="mt-0.5 text-sm font-medium"
-                            :class="trafficState(traffic) === 'ok' ? 'text-accent' : 'text-danger'"
-                          >
-                            {{ trafficStateText(traffic) }}
-                          </p>
-                        </div>
-                      </div>
-                      <p class="mt-2 text-xs leading-relaxed text-muted">{{ trafficSummary(traffic) }}</p>
-                    </template>
-                    <div class="flex flex-wrap items-center justify-between gap-3 border-t border-line/60 pt-3">
-                      <span class="text-xs text-muted">只提交流量阈值，备份与缓存的草稿保持原样。</span>
-                      <button
-                        type="button"
-                        class="h-9 rounded-lg bg-brand px-3 text-xs font-medium text-brand-ink transition hover:bg-brand-strong disabled:opacity-60"
-                        :disabled="saving"
-                        @click="save(['traffic'])"
-                      >
-                        保存流量阈值
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            <section id="maintenance" class="scroll-mt-36">
-              <div class="flex items-center gap-2">
-                <h2 class="text-base font-semibold tracking-tight">备份与缓存</h2>
-              </div>
-              <p class="mt-1 text-xs text-muted">每日快照与逐图小图缓存，各自独立保存与维护。</p>
-
-              <div class="mt-3 space-y-3">
-                <div id="backup" class="scroll-mt-36 rounded-2xl bg-surface shadow-[0_1px_0_0_rgba(27,26,23,0.05)]">
-                  <div class="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-3.5">
-                    <h3 class="text-sm font-semibold">自动备份</h3>
-                    <div class="flex shrink-0 items-center gap-2">
-                      <button
-                        type="button"
-                        :disabled="backing"
-                        class="h-9 rounded-lg border border-line px-3 text-xs font-medium text-muted transition hover:bg-canvas hover:text-ink disabled:opacity-60"
-                        @click="runBackup"
-                      >
-                        {{ backing ? '备份中…' : '立即备份' }}
-                      </button>
-                      <a
-                        v-if="backup !== null && backup.latest !== null"
-                        href="/api/backup/download"
-                        class="inline-flex h-9 items-center rounded-lg border border-line px-3 text-xs font-medium text-muted transition hover:bg-canvas hover:text-ink"
-                      >
-                        下载最近备份
-                      </a>
-                    </div>
-                  </div>
-                  <div class="px-5 py-4">
-                    <label class="flex min-h-11 items-center justify-between gap-2.5 rounded-xl bg-canvas px-3.5 py-2.5 text-sm">
-                      <span class="min-w-0">启用每日自动备份<span v-if="managed(FIELD_BACKUP_ENABLED)" class="mt-0.5 block text-xs text-muted">{{ ENV_MANAGED_HINT }}</span></span>
-                      <input
-                        v-model="form.backupEnabled"
-                        type="checkbox"
-                        :disabled="saving || managed(FIELD_BACKUP_ENABLED)"
-                        class="h-5 w-5 shrink-0 accent-accent"
-                      />
+                      <input v-model="form.defaultMode" type="radio" name="default-mode" :value="option.value" :disabled="saving || managed(FIELD_UPLOAD_MODE)" class="h-6 w-6 shrink-0 accent-accent" />
+                      <span>{{ option.label }}</span>
                     </label>
-
-                    <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <label class="block">
-                        <span class="text-xs font-medium text-muted">每日时刻</span>
-                        <input
-                          v-model="form.backupTime"
-                          type="time"
-                          :disabled="saving || managed(FIELD_BACKUP_TIME)"
-                          class="mt-1 h-11 w-full rounded-xl border border-line bg-canvas px-3 text-sm outline-none transition focus:border-ink/40 focus:bg-surface disabled:opacity-60"
-                          :class="fieldErrors.includes(FIELD_BACKUP_TIME) ? 'border-danger' : ''"
-                        />
-                      </label>
-                      <label class="block">
-                        <span class="text-xs font-medium text-muted">本地保留份数</span>
-                        <input
-                          v-model="form.backupKeep"
-                          type="number"
-                          min="1"
-                          max="60"
-                          :disabled="saving || managed(FIELD_BACKUP_KEEP)"
-                          class="mt-1 h-11 w-full rounded-xl border border-line bg-canvas px-3 text-sm outline-none transition focus:border-ink/40 focus:bg-surface disabled:opacity-60"
-                          :class="fieldErrors.includes(FIELD_BACKUP_KEEP) ? 'border-danger' : ''"
-                        />
-                      </label>
-                    </div>
-                    <p class="mt-1 text-xs text-muted">按服务器时区执行；计划保存后立即更新下一次执行时间。运行中的备份会自然完成。</p>
-
-                    <p v-if="backupError !== ''" class="text-xs text-danger">{{ backupError }}</p>
-                    <p v-else-if="backupNote !== ''" class="text-xs text-accent">{{ backupNote }}</p>
-                    <div class="mt-3 grid grid-cols-1 gap-3 rounded-xl bg-canvas px-3.5 py-2.5 sm:grid-cols-2">
-                      <div>
-                        <p class="text-xs text-muted">执行计划</p>
-                        <p class="mt-0.5 text-sm">{{ backup !== null ? backupScheduleText(backup) : '尚未读取' }}</p>
-                      </div>
-                      <div>
-                        <p class="text-xs text-muted">最近备份</p>
-                        <p class="mt-0.5 text-sm">{{ backup !== null ? backupLatestText(backup) : '尚未读取' }}</p>
-                      </div>
-                    </div>
-                    <div class="mt-3 flex flex-wrap items-center gap-3">
-                      <button
-                        type="button"
-                        class="h-9 rounded-lg bg-brand px-3 text-xs font-medium text-brand-ink transition hover:bg-brand-strong disabled:opacity-60"
-                        :disabled="saving"
-                        @click="save(['backup'])"
-                      >
-                        保存备份计划
-                      </button>
-                      <span class="text-xs text-muted">只提交这一张卡片的字段，缓存上限的草稿保持原样。</span>
-                    </div>
                   </div>
-                </div>
+                  <span v-if="managed(FIELD_UPLOAD_MODE)" class="mt-1 inline-flex rounded-md border border-line bg-canvas px-2 py-0.5 text-[11px] text-muted">环境变量托管</span>
+                </fieldset>
 
-                <div id="cache" class="scroll-mt-36 rounded-2xl bg-surface shadow-[0_1px_0_0_rgba(27,26,23,0.05)]">
-                  <div class="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-3.5">
-                    <h3 class="text-sm font-semibold">媒体缩略图缓存</h3>
-                    <button
-                      type="button"
-                      class="h-9 shrink-0 rounded-lg border border-line px-3 text-xs font-medium text-muted transition hover:bg-canvas hover:text-ink"
-                      @click="refreshThumbUsage"
-                    >
-                      刷新占用
-                    </button>
-                  </div>
-                  <div class="space-y-4 px-5 py-4">
-                    <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                      <div class="rounded-xl bg-canvas px-3 py-2.5">
-                        <p class="text-xs text-muted">已占用</p>
-                        <p class="mt-0.5 text-sm font-medium tnum">{{ formatTrafficBytes(view?.media_thumbs.used_bytes ?? 0) }}</p>
-                      </div>
-                      <div class="rounded-xl bg-canvas px-3 py-2.5">
-                        <p class="text-xs text-muted">缓存条目</p>
-                        <p class="mt-0.5 text-sm font-medium tnum">{{ view?.media_thumbs.count ?? 0 }}</p>
-                      </div>
-                      <div class="rounded-xl bg-canvas px-3 py-2.5">
-                        <p class="text-xs text-muted">当前上限</p>
-                        <p class="mt-0.5 text-sm font-medium tnum">{{ formatTrafficBytes(view?.media_thumbs.limit_bytes ?? 0) }}</p>
-                      </div>
-                    </div>
+                <label class="block sm:max-w-[260px]">
+                  <span class="text-xs font-medium text-muted">同时上传数</span>
+                  <select v-model="form.uploadConcurrency" :class="SELECT_CLASS" @change="applyUploadConcurrency">
+                    <option v-for="count in 4" :key="count" :value="String(count)">{{ count }} 路</option>
+                  </select>
+                  <p class="mt-1 text-xs text-muted">
+                    范围 {{ UPLOAD_CONCURRENCY_MIN }}–{{ UPLOAD_CONCURRENCY_MAX }} 路，默认 2 路；服务端上限 {{ uploadCap }} 路，超出按上限派发，调整后下一轮生效。
+                  </p>
+                </label>
 
-                    <div class="sm:max-w-[220px]">
-                      <label class="block">
-                        <span class="text-xs font-medium text-muted">缓存上限（GB）</span>
-                        <input
-                          v-model="form.thumbGB"
-                          type="number"
-                          min="0.0625"
-                          max="50"
-                          step="0.5"
-                          :disabled="saving || managed(FIELD_MEDIA_THUMBS_LIMIT)"
-                          class="mt-1 h-11 w-full rounded-xl border border-line bg-canvas px-3 text-sm outline-none transition focus:border-ink/40 focus:bg-surface disabled:opacity-60"
-                        />
-                        <p v-if="managed(FIELD_MEDIA_THUMBS_LIMIT)" class="mt-2 text-xs leading-relaxed text-muted">{{ ENV_MANAGED_HINT }}</p>
-                      </label>
-                    </div>
+                <template #hint>默认画质保存后影响新任务；同时上传数本机即时生效。</template>
+                <template #actions>
+                  <button type="button" :disabled="saving" :class="BTN_PRIMARY" @click="save(['upload'])">保存上传默认</button>
+                </template>
+              </SettingsCard>
 
-                    <p class="text-xs leading-relaxed text-muted">每项媒体保存一份最长边 512px 的 WebP，行内小图与放大气泡共用；保存后按最近最少使用淘汰到新上限，磁盘余量不足时暂停写入新的小图。</p>
-
-                    <div class="flex flex-wrap items-center justify-between gap-3 border-t border-line/60 pt-3">
-                      <div class="min-w-0">
-                        <button
-                          type="button"
-                          class="h-9 rounded-lg border border-line px-3 text-xs font-medium text-muted transition hover:border-danger/40 hover:bg-danger-soft hover:text-danger disabled:opacity-60"
-                          :disabled="thumbBusy || saving"
-                          @click="clearThumbs"
-                        >
-                          清空缓存
-                        </button>
-                        <p class="mt-1 text-xs text-muted">只删小图，原图与已发布内容不受影响。</p>
-                      </div>
-                      <button
-                        type="button"
-                        class="h-9 rounded-lg bg-brand px-3 text-xs font-medium text-brand-ink transition hover:bg-brand-strong disabled:opacity-60"
-                        :disabled="saving"
-                        @click="save(['media_thumbs'])"
-                      >
-                        保存缓存上限
-                      </button>
-                    </div>
-
-                    <div class="space-y-2 rounded-xl bg-canvas p-3.5">
-                      <p class="text-xs font-medium text-muted">按图集重建</p>
-                      <div class="flex flex-wrap items-center gap-2">
-                        <select
-                          v-model.number="rebuildPostId"
-                          :disabled="rebuildRunning"
-                          class="h-11 min-w-0 flex-1 rounded-xl border border-line bg-surface px-3 text-sm outline-none transition focus:border-ink/40 disabled:opacity-60"
-                        >
-                          <option :value="null">选择图集</option>
-                          <option v-for="item in rebuildPosts" :key="item.id" :value="item.id">
-                            {{ item.title }}（{{ item.image_count }} 项）
-                          </option>
-                        </select>
-                        <button
-                          type="button"
-                          class="h-9 shrink-0 rounded-lg bg-brand px-3 text-xs font-medium text-brand-ink transition hover:bg-brand-strong disabled:opacity-60"
-                          :disabled="rebuildRunning || rebuildPostId === null"
-                          @click="startRebuild"
-                        >
-                          开始重建
-                        </button>
-                        <button
-                          v-if="rebuildRunning"
-                          type="button"
-                          class="h-9 shrink-0 rounded-lg border border-line px-3 text-xs font-medium text-muted transition hover:bg-surface hover:text-ink"
-                          @click="cancelRebuild"
-                        >
-                          取消
-                        </button>
-                      </div>
-                      <p v-if="rebuildProgress.total > 0" class="text-xs text-muted tnum">
-                        已处理 {{ rebuildProgress.done }} / {{ rebuildProgress.total }}，失败 {{ rebuildProgress.failed }}
-                      </p>
-                      <p v-if="rebuildNote !== ''" class="text-xs text-accent">{{ rebuildNote }}</p>
-                      <p v-if="rebuildError !== ''" class="text-xs text-danger">{{ rebuildError }}</p>
-                      <p v-else class="text-xs text-muted">重建会清掉该图集的小图并换新内容版本，再在浏览器内逐项回源生成，避免同时展开多张大图。</p>
-                    </div>
-
-
-<p v-if="thumbError !== ''" class="text-xs text-danger">{{ thumbError }}</p>
-                    <p v-else-if="thumbNote !== ''" class="text-xs text-accent">{{ thumbNote }}</p>
-                  </div>
-                </div>
-              </div>
-            </section>
-            <section id="account" class="scroll-mt-36">
-              <div class="flex items-center gap-2">
-                <h2 class="text-base font-semibold tracking-tight">账号安全</h2>
-              </div>
-              <p class="mt-1 text-xs text-muted">修改网站管理员账号名或密码，成功后需要重新登录。</p>
-
-              <div class="mt-3 space-y-3">
-                <div class="rounded-2xl bg-surface shadow-[0_1px_0_0_rgba(27,26,23,0.05)]">
-                  <div class="border-b border-line/70 px-5 py-4">
-                    <h3 class="text-sm font-semibold">修改管理员用户名与密码</h3>
-                    <p class="mt-1 text-xs text-muted">先验证当前密码；用户名或新密码留空表示不修改，至少改动一项。</p>
-                  </div>
-                  <div class="space-y-4 px-5 py-4">
-                    <label class="block">
-                      <span class="text-xs font-medium text-muted">当前密码</span>
-                      <input
-                        v-model="credentialForm.currentPassword"
-                        type="password"
-                        autocomplete="current-password"
-                        :disabled="credentialSubmitting"
-                        placeholder="用于确认是本人操作"
-                        class="mt-1 h-11 w-full rounded-xl border border-line bg-canvas px-3 text-sm outline-none transition focus:border-ink/40 focus:bg-surface disabled:opacity-60"
-                        :class="credentialErrorText('current_password') !== '' ? 'border-danger' : ''"
-                      />
-                      <p v-if="credentialErrorText('current_password') !== ''" class="mt-1 text-xs text-danger">
-                        {{ credentialErrorText('current_password') }}
-                      </p>
-                    </label>
-
-                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <label class="block">
-                        <span class="text-xs font-medium text-muted">新用户名</span>
-                        <input
-                          v-model="credentialForm.username"
-                          type="text"
-                          autocomplete="username"
-                          :disabled="credentialSubmitting"
-                          placeholder="留空则不修改"
-                          class="mt-1 h-11 w-full rounded-xl border border-line bg-canvas px-3 text-sm outline-none transition focus:border-ink/40 focus:bg-surface disabled:opacity-60"
-                          :class="credentialErrorText('username') !== '' ? 'border-danger' : ''"
-                        />
-                        <p v-if="credentialErrorText('username') !== ''" class="mt-1 text-xs text-danger">
-                          {{ credentialErrorText('username') }}
-                        </p>
-                      </label>
-                      <label class="block">
-                        <span class="text-xs font-medium text-muted">新密码</span>
-                        <input
-                          v-model="credentialForm.newPassword"
-                          type="password"
-                          autocomplete="new-password"
-                          :disabled="credentialSubmitting"
-                          placeholder="至少 12 个字符"
-                          class="mt-1 h-11 w-full rounded-xl border border-line bg-canvas px-3 text-sm outline-none transition focus:border-ink/40 focus:bg-surface disabled:opacity-60"
-                          :class="credentialErrorText('new_password') !== '' ? 'border-danger' : ''"
-                        />
-                        <p v-if="credentialErrorText('new_password') !== ''" class="mt-1 text-xs text-danger">
-                          {{ credentialErrorText('new_password') }}
-                        </p>
-                      </label>
-                    </div>
-
-                    <label class="block">
-                      <span class="text-xs font-medium text-muted">确认新密码</span>
-                      <input
-                        v-model="credentialForm.confirmPassword"
-                        type="password"
-                        autocomplete="new-password"
-                        :disabled="credentialSubmitting"
-                        placeholder="再次输入新密码"
-                        class="mt-1 h-11 w-full rounded-xl border border-line bg-canvas px-3 text-sm outline-none transition focus:border-ink/40 focus:bg-surface disabled:opacity-60"
-                        :class="credentialErrorText('confirm_password') !== '' ? 'border-danger' : ''"
-                      />
-                      <p v-if="credentialErrorText('confirm_password') !== ''" class="mt-1 text-xs text-danger">
-                        {{ credentialErrorText('confirm_password') }}
-                      </p>
-                    </label>
-
-                    <div class="flex flex-wrap items-center justify-between gap-3">
-                      <p
-                        class="text-xs"
-                        :class="credentialError !== '' ? 'text-danger' : credentialNote !== '' ? 'text-accent' : 'text-muted'"
-                      >
-                        {{ credentialError !== '' ? credentialError : credentialNote !== '' ? credentialNote : '修改成功后当前登录会失效，需要用新凭据重新登录。' }}
-                      </p>
-                      <button
-                        type="button"
-                        :disabled="credentialSubmitting"
-                        class="h-11 shrink-0 rounded-xl bg-brand px-4 text-sm font-medium text-brand-ink transition hover:bg-brand-strong disabled:opacity-60"
-                        @click="submitCredentials"
-                      >
-                        {{ credentialSubmitting ? '提交中…' : '保存账号修改' }}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </section>
-            </div>
-
-            <div class="space-y-8">
-            <div id="theme" class="scroll-mt-36 rounded-2xl bg-surface shadow-[0_1px_0_0_rgba(27,26,23,0.05)]">
-              <div class="border-b border-line/70 px-5 py-4">
-                <h3 class="text-sm font-semibold">颜色模式</h3>
-                <p class="mt-1 text-xs text-muted">跟随系统会随设备日夜自动切换；主题只记在本机，不影响媒体遮罩开关。</p>
-              </div>
-              <div class="px-5 py-4">
-                <div class="inline-flex w-max items-center gap-1 rounded-xl border border-line/70 bg-canvas p-1" role="group" aria-label="主题模式">
+              <SettingsCard
+                id="theme"
+                title="颜色模式"
+                desc="跟随系统会随设备日夜自动切换；主题只记在本机，不影响媒体遮罩开关。"
+                badge="即时生效"
+              >
+                <div class="inline-flex w-max items-center gap-1 rounded-lg border border-line bg-canvas p-1" role="group" aria-label="主题模式">
                   <button
                     v-for="item in THEME_OPTIONS"
                     :key="item.value"
@@ -1829,27 +1359,261 @@ onBeforeUnmount(() => {
                     @click="setThemeMode(item.value)"
                   >
                     <span
-                      class="inline-flex h-9 items-center rounded-lg px-3 text-xs font-medium transition"
+                      class="inline-flex h-9 items-center rounded-md px-3 text-xs font-medium transition"
                       :class="themeMode === item.value ? 'bg-surface text-ink shadow-[0_1px_0_0_rgba(27,26,23,0.08)]' : 'text-muted hover:text-ink'"
                     >
                       {{ item.label }}
                     </span>
                   </button>
                 </div>
-              </div>
-            </div>
+              </SettingsCard>
+            </section>
 
-            </div>
+            <!-- 存储与维护 -->
+            <section class="scroll-mt-36 space-y-4" aria-label="存储与维护">
+              <p class="text-xs font-semibold tracking-wide text-muted">存储与维护</p>
 
+              <SettingsCard
+                id="traffic"
+                title="流量看护"
+                desc="按自然月统计图片出站流量，达到阈值提醒或熔断。"
+                :dirty="dirty(['traffic'])"
+                :state="statusOf('traffic').state"
+                :message="statusOf('traffic').message"
+              >
+                <template #header>
+                  <button type="button" :class="BTN_SECONDARY" @click="loadTraffic">刷新</button>
+                </template>
+                <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <label class="block">
+                    <span class="text-xs font-medium text-muted">月流量预警（GB）</span>
+                    <input
+                      v-model="form.alertGB"
+                      type="number"
+                      min="0"
+                      step="0.1"
+                      :disabled="saving || managed(FIELD_TRAFFIC_ALERT)"
+                      placeholder="留空表示关闭"
+                      :class="[INPUT_CLASS, 'tnum', fieldErrors.includes(FIELD_TRAFFIC_ALERT) ? 'border-danger' : '']"
+                    />
+                    <p v-if="managed(FIELD_TRAFFIC_ALERT)" class="mt-2 text-xs leading-relaxed text-muted">环境变量托管，当前不可在此修改。</p>
+                    <p v-else class="mt-2 text-xs leading-relaxed text-muted">达到预警值只提醒，不断开图片访问。</p>
+                  </label>
+                  <label class="block">
+                    <span class="text-xs font-medium text-muted">月流量硬上限（GB）</span>
+                    <input
+                      v-model="form.limitGB"
+                      type="number"
+                      min="0"
+                      step="0.1"
+                      :disabled="saving || managed(FIELD_TRAFFIC_LIMIT)"
+                      placeholder="留空表示不熔断"
+                      :class="[INPUT_CLASS, 'tnum', fieldErrors.includes(FIELD_TRAFFIC_LIMIT) ? 'border-danger' : '']"
+                    />
+                    <p v-if="managed(FIELD_TRAFFIC_LIMIT)" class="mt-2 text-xs leading-relaxed text-muted">环境变量托管，当前不可在此修改。</p>
+                    <p v-else class="mt-2 text-xs leading-relaxed text-muted">达到硬上限后图片网关返回 503，次月自动恢复。</p>
+                  </label>
+                </div>
+
+                <p v-if="trafficError !== ''" class="text-xs text-danger">{{ trafficError }}</p>
+                <p v-else-if="traffic === null" class="text-xs text-muted">尚未读取。</p>
+                <template v-else>
+                  <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div class="rounded-xl bg-canvas px-3 py-2.5">
+                      <p class="text-xs text-muted">本月出站</p>
+                      <p class="mt-0.5 text-sm font-medium tnum">{{ formatTrafficBytes(traffic.bytes_out) }}</p>
+                    </div>
+                    <div class="rounded-xl bg-canvas px-3 py-2.5">
+                      <p class="text-xs text-muted">统计月份</p>
+                      <p class="mt-0.5 text-sm font-medium tnum">{{ traffic.month }}</p>
+                    </div>
+                    <div class="rounded-xl bg-canvas px-3 py-2.5">
+                      <p class="text-xs text-muted">状态</p>
+                      <p class="mt-0.5 text-sm font-medium" :class="trafficState(traffic) === 'ok' ? 'text-accent' : 'text-danger'">{{ trafficStateText(traffic) }}</p>
+                    </div>
+                  </div>
+                  <p class="mt-2 text-xs leading-relaxed text-muted">{{ trafficSummary(traffic) }}</p>
+                </template>
+
+                <template #hint>只提交流量阈值，备份与缓存的草稿保持原样。</template>
+                <template #actions>
+                  <button type="button" :disabled="saving" :class="BTN_PRIMARY" @click="save(['traffic'])">保存流量阈值</button>
+                </template>
+              </SettingsCard>
+
+              <SettingsCard
+                id="backup"
+                title="自动备份"
+                desc="每日快照与逐图小图缓存各自独立保存与维护。"
+                :dirty="dirty(['backup'])"
+                :state="statusOf('backup').state"
+                :message="statusOf('backup').message"
+              >
+                <template #header>
+                  <button type="button" :disabled="backing" :class="BTN_SECONDARY" @click="runBackup">{{ backing ? '备份中…' : '立即备份' }}</button>
+                  <a v-if="backup !== null && backup.latest !== null" href="/api/backup/download" class="inline-flex h-11 items-center rounded-lg border border-line-control bg-surface px-3 text-xs font-medium text-ink transition hover:bg-canvas sm:h-9">下载最近备份</a>
+                </template>
+
+                <label class="flex min-h-11 items-center justify-between gap-2.5 rounded-xl bg-canvas px-3.5 py-2.5 text-sm">
+                  <span class="min-w-0">启用每日自动备份<span v-if="managed(FIELD_BACKUP_ENABLED)" class="mt-0.5 block text-xs text-muted">环境变量托管，当前不可在此修改。</span></span>
+                  <input v-model="form.backupEnabled" type="checkbox" :disabled="saving || managed(FIELD_BACKUP_ENABLED)" class="h-5 w-5 shrink-0 accent-accent" />
+                </label>
+
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label class="block">
+                    <span class="text-xs font-medium text-muted">每日时刻</span>
+                    <input v-model="form.backupTime" type="time" :disabled="saving || managed(FIELD_BACKUP_TIME)" :class="[INPUT_CLASS, fieldErrors.includes(FIELD_BACKUP_TIME) ? 'border-danger' : '']" />
+                  </label>
+                  <label class="block">
+                    <span class="text-xs font-medium text-muted">本地保留份数</span>
+                    <input v-model="form.backupKeep" type="number" min="1" max="60" :disabled="saving || managed(FIELD_BACKUP_KEEP)" :class="[INPUT_CLASS, 'tnum', fieldErrors.includes(FIELD_BACKUP_KEEP) ? 'border-danger' : '']" />
+                  </label>
+                </div>
+                <p class="text-xs text-muted">按服务器时区执行；计划保存后立即更新下一次执行时间。运行中的备份会自然完成。</p>
+
+                <p v-if="backupError !== ''" class="text-xs text-danger">{{ backupError }}</p>
+                <p v-else-if="backupNote !== ''" class="text-xs text-accent">{{ backupNote }}</p>
+                <div class="grid grid-cols-1 gap-3 rounded-xl bg-canvas px-3.5 py-2.5 sm:grid-cols-2">
+                  <div>
+                    <p class="text-xs text-muted">执行计划</p>
+                    <p class="mt-0.5 text-sm">{{ backup !== null ? backupScheduleText(backup) : '尚未读取' }}</p>
+                  </div>
+                  <div>
+                    <p class="text-xs text-muted">最近备份</p>
+                    <p class="mt-0.5 text-sm">{{ backup !== null ? backupLatestText(backup) : '尚未读取' }}</p>
+                  </div>
+                </div>
+
+                <template #hint>只提交这一张卡片的字段，缓存上限的草稿保持原样。</template>
+                <template #actions>
+                  <button type="button" :disabled="saving" :class="BTN_PRIMARY" @click="save(['backup'])">保存备份计划</button>
+                </template>
+              </SettingsCard>
+
+              <SettingsCard
+                id="cache"
+                title="媒体缩略图缓存"
+                desc="每项媒体保存一份最长边 512px 的 WebP，行内小图与放大气泡共用。"
+                :dirty="dirty(['media_thumbs'])"
+                :state="statusOf('cache').state"
+                :message="statusOf('cache').message"
+              >
+                <template #header>
+                  <button type="button" :class="BTN_SECONDARY" @click="refreshThumbUsage">刷新占用</button>
+                </template>
+
+                <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                  <div class="rounded-xl bg-canvas px-3 py-2.5">
+                    <p class="text-xs text-muted">已占用</p>
+                    <p class="mt-0.5 text-sm font-medium tnum">{{ formatTrafficBytes(view?.media_thumbs.used_bytes ?? 0) }}</p>
+                  </div>
+                  <div class="rounded-xl bg-canvas px-3 py-2.5">
+                    <p class="text-xs text-muted">缓存条目</p>
+                    <p class="mt-0.5 text-sm font-medium tnum">{{ view?.media_thumbs.count ?? 0 }}</p>
+                  </div>
+                  <div class="rounded-xl bg-canvas px-3 py-2.5">
+                    <p class="text-xs text-muted">当前上限</p>
+                    <p class="mt-0.5 text-sm font-medium tnum">{{ formatTrafficBytes(view?.media_thumbs.limit_bytes ?? 0) }}</p>
+                  </div>
+                </div>
+
+                <label class="block sm:max-w-[220px]">
+                  <span class="text-xs font-medium text-muted">缓存上限（GB）</span>
+                  <input v-model="form.thumbGB" type="number" min="0.0625" max="50" step="0.5" :disabled="saving || managed(FIELD_MEDIA_THUMBS_LIMIT)" :class="[INPUT_CLASS, 'tnum']" />
+                  <span v-if="managed(FIELD_MEDIA_THUMBS_LIMIT)" class="mt-1 inline-flex rounded-md border border-line bg-canvas px-2 py-0.5 text-[11px] text-muted">环境变量托管</span>
+                </label>
+
+                <p class="text-xs leading-relaxed text-muted">保存后按最近最少使用淘汰到新上限，磁盘余量不足时暂停写入新的小图。</p>
+
+                <div class="space-y-2 rounded-xl bg-canvas p-3.5">
+                  <p class="text-xs font-medium text-muted">按图集重建</p>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <select v-model.number="rebuildPostId" :disabled="rebuildRunning" class="mt-0 h-10 min-w-0 flex-1 rounded-lg border border-line-control bg-canvas px-3 text-sm outline-none transition focus:border-brand focus:bg-surface disabled:opacity-60">
+                      <option :value="null">选择图集</option>
+                      <option v-for="item in rebuildPosts" :key="item.id" :value="item.id">{{ item.title }}（{{ item.image_count }} 项）</option>
+                    </select>
+                    <button type="button" :disabled="rebuildRunning || rebuildPostId === null" :class="BTN_PRIMARY" @click="startRebuild">开始重建</button>
+                    <button v-if="rebuildRunning" type="button" :class="BTN_SECONDARY" @click="cancelRebuild">取消</button>
+                  </div>
+                  <p v-if="rebuildProgress.total > 0" class="text-xs text-muted tnum">已处理 {{ rebuildProgress.done }} / {{ rebuildProgress.total }}，失败 {{ rebuildProgress.failed }}</p>
+                  <p v-if="rebuildNote !== ''" class="text-xs text-accent">{{ rebuildNote }}</p>
+                  <p v-if="rebuildError !== ''" class="text-xs text-danger">{{ rebuildError }}</p>
+                  <p v-else class="text-xs text-muted">重建会清掉该图集的小图并换新内容版本，再在浏览器内逐项回源生成。</p>
+                </div>
+
+                <p v-if="thumbError !== ''" class="text-xs text-danger">{{ thumbError }}</p>
+                <p v-else-if="thumbNote !== ''" class="text-xs text-accent">{{ thumbNote }}</p>
+
+                <template #hint>清空只删小图，原图与已发布内容不受影响。</template>
+                <template #actions>
+                  <button type="button" :disabled="thumbBusy || saving" :class="BTN_DANGER" @click="clearThumbs">清空缓存</button>
+                  <button type="button" :disabled="saving" :class="BTN_PRIMARY" @click="save(['media_thumbs'])">保存缓存上限</button>
+                </template>
+              </SettingsCard>
+            </section>
+
+            <!-- 账号与安全 -->
+            <section class="scroll-mt-36 space-y-4" aria-label="账号与安全">
+              <p class="text-xs font-semibold tracking-wide text-muted">账号与安全</p>
+
+              <SettingsCard
+                id="account"
+                title="修改管理员用户名与密码"
+                desc="先验证当前密码；用户名或新密码留空表示不修改，至少改动一项。"
+                tone="danger"
+                badge="高危操作"
+                :dirty="accountDirty"
+                :state="statusOf('account').state"
+                :message="statusOf('account').message"
+              >
+                <label class="block">
+                  <span class="text-xs font-medium text-muted">当前密码</span>
+                  <input
+                    v-model="credentialForm.currentPassword"
+                    type="password"
+                    autocomplete="current-password"
+                    :disabled="credentialSubmitting"
+                    placeholder="用于确认是本人操作"
+                    :class="[INPUT_CLASS, credentialErrorText('current_password') !== '' ? 'border-danger' : '']"
+                  />
+                  <p v-if="credentialErrorText('current_password') !== ''" class="mt-1 text-xs text-danger">{{ credentialErrorText('current_password') }}</p>
+                </label>
+
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label class="block">
+                    <span class="text-xs font-medium text-muted">新用户名</span>
+                    <input v-model="credentialForm.username" type="text" autocomplete="username" :disabled="credentialSubmitting" placeholder="留空则不修改" :class="[INPUT_CLASS, credentialErrorText('username') !== '' ? 'border-danger' : '']" />
+                    <p v-if="credentialErrorText('username') !== ''" class="mt-1 text-xs text-danger">{{ credentialErrorText('username') }}</p>
+                  </label>
+                  <label class="block">
+                    <span class="text-xs font-medium text-muted">新密码</span>
+                    <input v-model="credentialForm.newPassword" type="password" autocomplete="new-password" :disabled="credentialSubmitting" placeholder="至少 12 个字符" :class="[INPUT_CLASS, credentialErrorText('new_password') !== '' ? 'border-danger' : '']" />
+                    <p v-if="credentialErrorText('new_password') !== ''" class="mt-1 text-xs text-danger">{{ credentialErrorText('new_password') }}</p>
+                  </label>
+                </div>
+
+                <label class="block">
+                  <span class="text-xs font-medium text-muted">确认新密码</span>
+                  <input v-model="credentialForm.confirmPassword" type="password" autocomplete="new-password" :disabled="credentialSubmitting" placeholder="再次输入新密码" :class="[INPUT_CLASS, credentialErrorText('confirm_password') !== '' ? 'border-danger' : '']" />
+                  <p v-if="credentialErrorText('confirm_password') !== ''" class="mt-1 text-xs text-danger">{{ credentialErrorText('confirm_password') }}</p>
+                </label>
+
+                <p v-if="credentialError !== ''" class="text-xs text-danger">{{ credentialError }}</p>
+                <p v-else-if="credentialNote !== ''" class="text-xs text-accent">{{ credentialNote }}</p>
+                <p v-else class="text-xs text-muted">修改成功后当前登录会失效，需要用新凭据重新登录。</p>
+
+                <template #actions>
+                  <button type="button" :disabled="credentialSubmitting" :class="BTN_PRIMARY" @click="submitCredentials">
+                    {{ credentialSubmitting ? '提交中…' : '保存账号修改' }}
+                  </button>
+                </template>
+              </SettingsCard>
+            </section>
           </div>
-
-        </template>
         </div>
       </div>
 
-      <div
-        class="sticky bottom-0 z-20 -mx-5 mt-6 border-t border-line bg-surface px-5 py-3 lg:hidden"
-      >
+      <div class="sticky bottom-0 z-20 -mx-5 mt-6 border-t border-line bg-surface px-5 py-3 lg:hidden">
         <div class="flex items-center justify-between gap-3">
           <div class="min-w-0 flex-1 text-xs" aria-live="polite">
             <p v-if="saveError !== ''" class="text-danger">{{ saveError }}</p>

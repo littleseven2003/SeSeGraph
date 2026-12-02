@@ -413,7 +413,7 @@ test('设置页四组十项常驻渲染，旧锚点静默映射', () => {
   assert.ok(view.includes('watch(activeSection, revealActiveNav)'), '高亮变化时同步药丸位置')
   // 正文顺序必须与导航一致：Telegraph 在连接与发布内，账号安全在颜色模式之前。
   const body = view.slice(view.indexOf('<template>'))
-  const order = ['id="telegram"', 'id="telegraph"', 'id="proxy"', 'id="check"', 'id="meta"', 'id="upload"', 'id="traffic"', 'id="backup"', 'id="cache"', 'id="account"', 'id="theme"']
+  const order = ['id="telegram"', 'id="telegraph"', 'id="proxy"', 'id="check"', 'id="meta"', 'id="upload"', 'id="theme"', 'id="traffic"', 'id="backup"', 'id="cache"', 'id="account"']
   let at = -1
   for (const id of order) {
     const next = body.indexOf(id)
@@ -422,24 +422,25 @@ test('设置页四组十项常驻渲染，旧锚点静默映射', () => {
   }
   assert.ok(view.includes('const offset = 152'), '偏移与 scroll-mt-36 对齐，锚点定位后即认作当前项')
   assert.ok(view.includes('function holdJump'), '主动跳转期间按住选中项')
-  assert.ok(view.includes('window.setTimeout(releaseJump, 200)'), '滚动静止后再交还高亮')
+  assert.ok(view.includes('pendingJump !== \'\') return') || view.includes("pendingJump !== '' ) return") || view.includes("if (pendingJump !== '') return"), '主动跳转期间按住高亮不被沿途卡片抢走')
   assert.ok(view.includes('LEGACY_ANCHORS'), '旧锚点映射表')
   // 四组顺序：连接与发布、上传配置、运维与安全、外观配置。
   const navStart = view.indexOf('const SETTING_NAV')
   const nav = view.slice(navStart, view.indexOf('// LEGACY_ANCHORS'))
-  const groups = ["group: '连接与发布'", "group: '上传配置'", "group: '运维与安全'", "group: '外观配置'"]
+  const groups = ["group: '连接与发布'", "group: '使用偏好'", "group: '存储与维护'", "group: '账号与安全'"]
   let last = -1
   for (const group of groups) {
     const at = nav.indexOf(group)
     assert.ok(at > last, `分组顺序不符：${group}`)
     last = at
   }
-  assert.ok(nav.includes("{ id: 'meta', label: '元信息解析', group: '上传配置'"), '元信息解析归入上传配置')
-  assert.ok(nav.includes("{ id: 'theme', label: '颜色模式', group: '外观配置'"), '颜色模式归入外观配置')
+  assert.ok(nav.includes("{ id: 'meta', label: '元信息解析', group: '使用偏好'"), '元信息解析归入使用偏好')
+  assert.ok(nav.includes("{ id: 'theme', label: '颜色模式', target: 'theme' }"), '颜色模式归入使用偏好且不另起分组')
+  assert.ok(nav.includes("{ id: 'account', label: '账号安全', group: '账号与安全'"), '账号安全独立置底')
   for (const [old, target] of [['upstream', 'telegram'], ['channel', 'telegram'], ['network', 'proxy'], ['check', 'check'], ['defaults', 'upload'], ['media', 'upload'], ['ops', 'traffic'], ['storage', 'traffic'], ['account', 'account'], ['security', 'account'], ['appearance', 'theme']]) {
     assert.ok(view.includes(`${old}: '${target}'`), `旧锚点 ${old} 映射到 ${target}`)
   }
-  assert.ok(view.includes('aria-label="主题模式"'), '外观与安全内有主题三态')
+  assert.ok(view.includes('aria-label="主题模式"'), '使用偏好内有主题三态')
 })
 
 test('设置页挂载即加载，保存范围只由按钮决定', () => {
