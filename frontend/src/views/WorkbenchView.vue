@@ -37,6 +37,7 @@ import { fetchPostDetail, type GalleryImage, type PostDetail } from '../api/gall
 import { ApiError } from '../api/client.ts'
 import { makeCover } from '../utils/cover.ts'
 import { THUMB_MAX_PIXELS, renderThumb, thumbGateTimeout, withTimeout } from '../utils/thumbs.ts'
+import { classifySubmitError, quotaRetryDelay, type SubmitFailureKind } from '../utils/submit-failure.ts'
 import { LocalThumbScheduler } from '../utils/local-thumbs.ts'
 import { LocalCompressScheduler } from '../utils/local-compress.ts'
 import { createSerialQueue } from '../utils/serial.ts'
@@ -223,6 +224,8 @@ const submitOpen = ref(false)
 const submitState = ref<'working' | 'done' | 'failed'>('working')
 const submitPhase = ref<'compressing' | 'uploading' | 'queuing'>('compressing')
 const submitNote = ref('')
+// submitFailure 记录失败原因分类，弹窗据此区分上传繁忙/超时/清单不符与真正的停止。
+const submitFailure = ref<SubmitFailureKind>('')
 let beforeUnloadBound = false
 
 // 总进度按四阶段的平均比例算，压缩阶段也能随着已处理项数推进。
@@ -1833,6 +1836,7 @@ async function publish(intent: 'auto' | 'manual' = 'manual'): Promise<void> {
   submitOpen.value = true
   submitState.value = 'working'
   submitPhase.value = 'compressing'
+  submitFailure.value = ''
   submitNote.value = '正在固定任务清单并压缩本次媒体…'
   beginSubmitGuard()
   try {
@@ -1841,6 +1845,7 @@ async function publish(intent: 'auto' | 'manual' = 'manual'): Promise<void> {
     if (routeRound !== initSeq) return
     if (id === null) {
       submitState.value = 'failed'
+      submitFailure.value = 'mismatch'
       submitNote.value = '任务清单与本地文件不一致，请重新选择同一批文件后再提交。'
       endSubmitGuard()
       return
@@ -1850,6 +1855,7 @@ async function publish(intent: 'auto' | 'manual' = 'manual'): Promise<void> {
     if (routeRound !== initSeq) return
     if (compression.problem !== '') {
       submitState.value = 'failed'
+      submitFailure.value = 'compress'
       submitNote.value = compression.problem
       pushError(compression.problem)
       endSubmitGuard()
@@ -1865,26 +1871,63 @@ async function publish(intent: 'auto' | 'manual' = 'manual'): Promise<void> {
     phase.value = 'creating'
     await runUpload(intent, routeRound)
     if (routeRound !== initSeq) return
-    const paused = (serverProgress.value?.control_state ?? 'running') !== 'running'
+    const controlState = serverProgress.value?.control_state ?? 'running'
     if ((phase.value as Phase) === 'queued') {
       submitState.value = 'done'
       submitNote.value = '任务已进入上传队列，可以关闭此页面；同步与发布继续在服务端运行。'
-    } else if (paused) {
+    } else if (controlState === 'stopped') {
+      submitState.value = 'failed'
+      submitFailure.value = 'stopped'
+      submitNote.value = '任务已停止，不再上传或发布。'
+    } else if (controlState === 'paused') {
       submitState.value = 'done'
       submitNote.value = '任务已暂停，可以关闭此页面；继续上传只会补未完成的项。'
     } else {
       submitState.value = 'failed'
-      submitNote.value = '本轮上传没有完成，可关闭后继续上传，只会补未完成的项。'
+      if (submitFailure.value === '') submitFailure.value = 'upload'
+      if (submitNote.value === '') submitNote.value = '本轮上传未完成，可继续上传补齐未完成的项。'
     }
     endSubmitGuard()
   } catch (error) {
     if (routeRound === initSeq) {
       submitState.value = 'failed'
+      submitFailure.value = classifySubmitError(error)
       submitNote.value = error instanceof ApiError ? error.message : '提交失败，请稍后重试。'
       endSubmitGuard()
     }
   } finally {
     submitting.value = false
+  }
+}
+
+// continueFailedSubmit 从失败弹窗直接续传：先关弹窗再走同一提交流程，
+// 服务端已接收清单会在 runUpload 里重新拉取，只补未完成的项。
+async function continueFailedSubmit(): Promise<void> {
+  submitOpen.value = false
+  submitFailure.value = ''
+  await publish(publishAuto.value ? 'auto' : 'manual')
+}
+
+// uploadImageWithQuotaRetry 对「上传繁忙」做有限退避：只重试当前项，最多 3 次尝试，
+// 避免 503 等待名额超时把整批判失败；暂停或停止后立即放弃重试。
+async function uploadImageWithQuotaRetry(
+  postIdValue: number,
+  item: { sortOrder: number; tile: WorkbenchTile },
+  round: number,
+  signal?: AbortSignal,
+): Promise<Awaited<ReturnType<typeof uploadImage>>> {
+  let attempt = 0
+  for (;;) {
+    try {
+      return await uploadImage(postIdValue, item.sortOrder, item.tile.blob, item.tile.mime, round, signal, item.tile.id)
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 503 && attempt < 2 && signal?.aborted !== true) {
+        await new Promise((resolve) => setTimeout(resolve, quotaRetryDelay(attempt)))
+        attempt += 1
+        continue
+      }
+      throw error
+    }
   }
 }
 
@@ -1905,6 +1948,12 @@ async function runUpload(intent: 'auto' | 'manual', routeRound = initSeq): Promi
     if (progress.status !== 'uploading') {
       // 任务已进入队列或已结束，交给服务端继续处理，这里只展示进度。
       phase.value = progress.status === 'failed' ? 'failed' : 'queued'
+      if (progress.status === 'failed') {
+        submitFailure.value = 'upload'
+        submitNote.value = progress.error !== undefined && progress.error !== ''
+          ? progress.error
+          : '服务端任务已失败，可到任务页重试失败图片。'
+      }
       applyServerProgress(progress)
       startPolling(id)
       return
@@ -1914,6 +1963,8 @@ async function runUpload(intent: 'auto' | 'manual', routeRound = initSeq): Promi
     const planned = planUploadsByKey(progress, tiles.value.map((item) => item.id))
     if ('error' in planned) {
       phase.value = 'idle'
+      submitFailure.value = 'mismatch'
+      submitNote.value = planned.error
       pushError(planned.error)
       return
     }
@@ -1938,7 +1989,7 @@ async function runUpload(intent: 'auto' | 'manual', routeRound = initSeq): Promi
       if (routeRound !== initSeq || postId.value !== id) return
       statuses.value = { ...statuses.value, [item.sortOrder]: 'uploading' }
       try {
-        const uploaded = await uploadImage(id, item.sortOrder, item.tile.blob, item.tile.mime, round, uploadAbort?.signal, item.tile.id)
+        const uploaded = await uploadImageWithQuotaRetry(id, item, round, uploadAbort?.signal)
         if (routeRound !== initSeq || postId.value !== id) return
         statuses.value = { ...statuses.value, [item.sortOrder]: 'uploaded' }
         // 小图失败不影响存图与发布：服务端缺这份时抽屉会按需补。生成与回存走串行队列。
@@ -1972,8 +2023,10 @@ async function runUpload(intent: 'auto' | 'manual', routeRound = initSeq): Promi
         return
       }
       phase.value = 'failed'
+      submitFailure.value = classifySubmitError(failure.error)
       const reason = failure.error instanceof ApiError ? failure.error.message : '网络中断或超时'
-      pushError(`第 ${failure.index + 1}/${queue.length} 项 ${item.tile.name} 上传失败：${reason}；已停止本轮，点「继续上传」只补未完成的项`)
+      submitNote.value = `第 ${failure.index + 1}/${queue.length} 项 ${item.tile.name} 上传失败：${reason}`
+      pushError(`${submitNote.value}；点「继续上传」只补未完成的项`)
       return
     }
 
@@ -1981,6 +2034,8 @@ async function runUpload(intent: 'auto' | 'manual', routeRound = initSeq): Promi
     if (routeRound !== initSeq || postId.value !== id) return
     phase.value = committed.status === 'queued' ? 'queued' : 'failed'
     if (committed.missing && committed.missing.length > 0) {
+      submitFailure.value = 'commit'
+      submitNote.value = '还有图片未上传完整，点「继续上传」只补未完成的项。'
       pushError('还有图片未上传完整，请继续上传')
       phase.value = 'idle'
       return
@@ -1991,7 +2046,9 @@ async function runUpload(intent: 'auto' | 'manual', routeRound = initSeq): Promi
     startPolling(id)
   } catch (error) {
     phase.value = 'idle'
-    pushError(error instanceof ApiError ? error.message : '发布失败，请稍后重试')
+    submitFailure.value = classifySubmitError(error)
+    submitNote.value = error instanceof ApiError ? error.message : '发布失败，请稍后重试'
+    pushError(submitNote.value)
   }
 }
 
@@ -2283,6 +2340,7 @@ async function submitEdit(): Promise<void> {
   submitOpen.value = true
   submitState.value = 'working'
   submitPhase.value = 'compressing'
+  submitFailure.value = ''
   submitNote.value = publishing ? '正在保存修改，随后更新 Telegraph 页面…' : '正在保存修改…'
   beginSubmitGuard()
   try {
@@ -2294,6 +2352,7 @@ async function submitEdit(): Promise<void> {
     if (routeRound !== initSeq) return
     if (compression.problem !== '') {
       submitState.value = 'failed'
+      submitFailure.value = 'compress'
       submitNote.value = compression.problem
       pushError(compression.problem)
       return
@@ -2396,6 +2455,7 @@ async function submitEdit(): Promise<void> {
   } catch (error) {
     if (routeRound === initSeq) {
       submitState.value = 'failed'
+      submitFailure.value = classifySubmitError(error)
       submitNote.value = apiMessageOf(error, '保存修改失败，请稍后重试。')
       endSubmitGuard()
     }
@@ -2777,9 +2837,11 @@ onBeforeUnmount(() => {
         :progress="serverProgress"
         :can-pause="submitCanPause"
         :control-busy="controlBusy"
+        :failure="submitFailure"
         @pause="runControl('pause')"
         @resume="runControl('resume')"
         @close="submitOpen = false"
+        @continue-submit="continueFailedSubmit"
       />
 
       <!-- 视频预览：点击才创建对象 URL，关闭与离开页面都会释放。 -->
