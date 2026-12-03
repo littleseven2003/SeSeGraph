@@ -29,11 +29,14 @@ test('导入后生成的小图复用于上传回存', () => {
 test('防社死开启时小图默认模糊并可点按揭开', () => {
   assert.ok(grid.includes('blurredOf(item)'), '按开关与揭开状态判定')
   assert.ok(grid.includes('scale-125 blur-[6px]'), '模糊与放大复用图集样式')
-  assert.ok(grid.includes('toggleReveal(item)'), '点按单项临时揭开')
+  assert.ok(grid.includes('toggleReveal(item, $event)'), '点按单项临时揭开')
+  assert.ok(grid.includes('@mouseleave="revealSet.onPointerLeave(item.id)"'), '鼠标移出当前项即回遮')
 })
 
 test('重新开启防社死时清空临时揭开，旧项不会一直露着', () => {
-  assert.ok(grid.includes('if (on) revealed.value.clear()'), '开关重新开启时复位揭开记录')
+  const reveal = readFileSync(new URL('../src/utils/reveal-set.ts', import.meta.url), 'utf8')
+  assert.ok(grid.includes('useRevealSet'), '网格复用通用揭罩')
+  assert.ok(reveal.includes('if (value) reset()'), '开关重新开启时复位揭开记录')
 })
 
 test('工作台封面与视频预览同样接入全局模糊', () => {

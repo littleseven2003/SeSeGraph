@@ -66,7 +66,8 @@ test('详情页是 1240 版心的非对称双栏，含进度与危险区', () =>
   assert.ok(view.includes('if (!batchCurrent(batch)) return'), '旧响应一律丢弃')
   assert.ok(view.includes('const batch = activeBatch') && view.includes('if (!batchCurrent(batch)) return'), '进度轮询按批令牌回写')
   assert.ok(view.includes('local.version === image.media_version'), '缩略图按媒体版本失效')
-  assert.ok(view.includes('revealed.value = new Set()') && view.includes('lightbox.value = null'), '遮罩与弹层随切帖复位')
+  assert.ok(view.includes('revealSet.reset()') && view.includes('lightbox.value = null'), '遮罩与弹层随切帖复位')
+  assert.ok(view.includes('@mouseleave="revealSet.onPointerLeave(image.sort_order)"'), '媒体列表鼠标移出即回遮')
   // 淘汰后切回版本化服务端地址。
   assert.ok(view.includes('onEvict: (order) =>'), '淘汰时清本地地址')
   assert.ok(view.includes('serverVersions'), '版本化服务端地址回退')

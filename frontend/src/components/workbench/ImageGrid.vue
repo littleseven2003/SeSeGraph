@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { ref } from 'vue'
 import { formatBytes } from '../../utils/image.ts'
 import { compressTriggerLabel, evaluateMedia, formatDuration, limitLabelFor } from '../../utils/media.ts'
 import type { UploadMode } from '../../utils/image.ts'
 import type { UploadStatus } from '../../utils/upload.ts'
 import type { WorkbenchTile } from '../../utils/workbench.ts'
+import { useRevealSet } from '../../utils/reveal-set.ts'
 
 // 图片列表：支持拖拽重排、点选封面、剔除单张。
 const props = defineProps<{
@@ -21,26 +22,16 @@ const props = defineProps<{
   blurred?: boolean
 }>()
 
-// 网格里临时揭开的项：切页、重新导入或关闭开关后清零。
-const revealed = ref<Set<string>>(new Set())
+// 网格里临时揭开的项复用列表通用揭罩：鼠标移出当前项即回遮，触屏与键盘短时回遮。
+const revealSet = useRevealSet(() => props.blurred === true)
 
-function toggleReveal(item: WorkbenchTile): void {
-  if (props.blurred !== true) return
-  if (revealed.value.has(item.id)) revealed.value.delete(item.id)
-  else revealed.value.add(item.id)
+function toggleReveal(item: WorkbenchTile, event?: MouseEvent): void {
+  revealSet.toggle(item.id, event)
 }
 
 function blurredOf(item: WorkbenchTile): boolean {
-  return props.blurred === true && !revealed.value.has(item.id)
+  return revealSet.masked(item.id)
 }
-
-// 重新开启防社死时清空临时揭开记录：否则此前揭开过的项会一直露着。
-watch(
-  () => props.blurred,
-  (on) => {
-    if (on) revealed.value.clear()
-  },
-)
 
 const STATUS_TEXT: Record<UploadStatus, string> = {
   pending: '待上传',
@@ -147,7 +138,7 @@ function moveBy(index: number, delta: number): void {
       @drop.prevent="onDrop(index)"
       @dragend="onDragEnd"
     >
-      <div class="relative aspect-[4/3] overflow-hidden bg-canvas">
+      <div class="relative aspect-[4/3] overflow-hidden bg-canvas" @mouseleave="revealSet.onPointerLeave(item.id)">
         <template v-if="item.thumbUrl !== ''">
           <img
             :src="item.thumbUrl"
@@ -157,7 +148,7 @@ function moveBy(index: number, delta: number): void {
             decoding="async"
             loading="lazy"
             @error="emit('thumb-error', item.id)"
-            @click="item.kind === 'video' ? emit('preview', item.id) : toggleReveal(item)"
+            @click="item.kind === 'video' ? emit('preview', item.id) : toggleReveal(item, $event)"
           />
         </template>
         <div v-else-if="item.thumbFailed" class="flex h-full w-full flex-col items-center justify-center gap-1 px-2 text-center text-[11px] leading-tight text-muted" :title="item.thumbError">

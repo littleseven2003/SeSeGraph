@@ -21,6 +21,7 @@ import { copyText } from '../utils/clipboard.ts'
 import { formatPublishedAt, formatPublishedDate, imageShareUrl, postShareUrl, readShareTemplate, renderShareText, statusLabel } from '../utils/gallery.ts'
 import { detailUploadModeLabel } from '../utils/media.ts'
 import { blurEnabled } from '../utils/blur.ts'
+import { useRevealSet } from '../utils/reveal-set.ts'
 import { splitTags } from '../utils/meta.ts'
 import { stageInputOf, stageOverall, stageSummary, taskStages } from '../utils/stages.ts'
 
@@ -41,7 +42,8 @@ const notice = ref('')
 // 编辑态与表单，保存时只提交这一份元信息。
 const editing = ref(false)
 const form = ref({ title: '', description: '', authorName: '', tagsText: '' })
-const revealed = ref(new Set<number>())
+// 媒体列表的防社死揭罩：鼠标点图先揭开，移出图片即回遮；触屏/键盘短时回遮，眼睛按钮常开。
+const revealSet = useRevealSet(blurEnabled)
 const lightbox = ref<number | null>(null)
 // 读取失败的缩略图按序号记下来，用占位块替代破图图标。
 const failedThumbs = ref<Set<number>>(new Set())
@@ -427,7 +429,7 @@ function resetPostState(): void {
   editing.value = false
   confirmDelete.value = false
   form.value = { title: '', description: '', authorName: '', tagsText: '' }
-  revealed.value = new Set()
+  revealSet.reset()
   lightbox.value = null
   failedThumbs.value = new Set()
   pendingPreview.value = new Set()
@@ -648,26 +650,16 @@ function imageLink(image: { short_code: string; status: string }): string {
 
 // 防社死开启时先盖住缩略图，点一下只揭开这一张。
 function masked(sortOrder: number): boolean {
-  return blurEnabled.value && !revealed.value.has(sortOrder)
+  return revealSet.masked(sortOrder)
 }
 
-function reveal(sortOrder: number): void {
-  if (!masked(sortOrder)) return
-  revealed.value = new Set(revealed.value).add(sortOrder)
-}
-
+// 眼睛按钮是显式操作：揭开后保持常开，直到再次点按。
 function toggleReveal(sortOrder: number): void {
-  const next = new Set(revealed.value)
-  if (next.has(sortOrder)) next.delete(sortOrder)
-  else next.add(sortOrder)
-  revealed.value = next
+  revealSet.togglePinned(sortOrder)
 }
 
-function openLightbox(sortOrder: number): void {
-  if (masked(sortOrder)) {
-    reveal(sortOrder)
-    return
-  }
+function openLightbox(sortOrder: number, event?: MouseEvent): void {
+  if (revealSet.tap(sortOrder, event)) return
   lightbox.value = sortOrder
 }
 
@@ -765,7 +757,7 @@ onBeforeUnmount(() => {
             <ul class="grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-4">
               <li v-for="image in detail.images" :key="image.sort_order" class="min-w-0">
                 <div class="group relative overflow-hidden rounded-lg border border-line bg-canvas">
-                  <button type="button" class="relative block aspect-[3/2] w-full sm:aspect-[4/3]" :aria-label="`预览第 ${image.sort_order} 张`" @click="openLightbox(image.sort_order)">
+                  <button type="button" class="relative block aspect-[3/2] w-full sm:aspect-[4/3]" :aria-label="`预览第 ${image.sort_order} 张`" @mouseleave="revealSet.onPointerLeave(image.sort_order)" @click="openLightbox(image.sort_order, $event)">
                     <img
                       v-if="thumbSrc(image) !== '' && !failedThumbs.has(image.sort_order)"
                       :src="thumbSrc(image)"
