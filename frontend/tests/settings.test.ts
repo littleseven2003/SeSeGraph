@@ -484,3 +484,18 @@ test('保存回包只回填已提交字段，危险操作有确认与撤回', ()
   assert.ok(view.includes("'--settings-anchor': anchorOffset + 'px'"), '锚点偏移同一份值')
 })
 
+
+test('设置页提供默认分享文案入口并复用画廊模板工具', () => {
+  const view = readFileSync(new URL('../src/views/SettingsView.vue', import.meta.url), 'utf8')
+  assert.ok(view.includes("{ id: 'share-template', label: '默认分享文案', target: 'share-template' }"), '使用偏好新增导航项')
+  assert.ok(view.includes('id="share-template"') && view.includes('title="默认分享文案"'), '设置卡就位')
+  assert.ok(view.includes('SHARE_PLACEHOLDERS') && view.includes('renderShareText'), '复用现有占位符与渲染')
+  assert.ok(view.includes('saveShareTemplate') && view.includes('readShareTemplate'), '复用本机模板存储')
+  assert.ok(view.includes('保存默认文案') && view.includes('恢复默认'), '保存与恢复入口齐全')
+  assert.ok(view.includes('效果预览'), '提供即时预览')
+  // 卡片排在「上传默认」之后、「颜色模式」之前。
+  const body = view.indexOf('id="upload"')
+  const share = view.indexOf('id="share-template"')
+  const theme = view.indexOf('id="theme"')
+  assert.ok(body > 0 && body < share && share < theme, '位置符合施工规格')
+})

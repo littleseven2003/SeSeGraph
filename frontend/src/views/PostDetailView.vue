@@ -340,8 +340,8 @@ const badge = computed(() =>
 
 const shareUrl = computed(() => (detail.value === null ? '' : postShareUrl(detail.value)))
 
-// 分享文案与画廊抽屉同源：本机模板 + 同一套占位符渲染，整帖不可分享时一并禁用。
-const shareText = computed(() => {
+// buildShareText 每次按当前帖子与本机已保存模板渲染，一键复制时取最新模板。
+function buildShareText(): string {
   const post = detail.value
   if (post === null || shareUrl.value === '') return ''
   return renderShareText(readShareTemplate(window.localStorage), {
@@ -352,7 +352,31 @@ const shareText = computed(() => {
     tags: post.tags,
     published_at: formatPublishedDate(post.published_at),
   })
-})
+}
+
+// 分享文案与画廊抽屉同源：本机模板 + 同一套占位符渲染，整帖不可分享时一并禁用。
+const shareText = computed(buildShareText)
+
+// 单次微调只影响本次复制，不写回本机默认模板；切帖时草稿一并清空。
+const shareTweakOpen = ref(false)
+const shareTweakDraft = ref('')
+const shareTweakNotice = ref('')
+
+function toggleShareTweak(): void {
+  if (shareTweakOpen.value) {
+    shareTweakOpen.value = false
+    return
+  }
+  shareTweakDraft.value = buildShareText()
+  shareTweakNotice.value = ''
+  shareTweakOpen.value = true
+}
+
+async function copyTweakedShareText(): Promise<void> {
+  if (shareTweakDraft.value.trim() === '') return
+  const ok = await copyText(shareTweakDraft.value)
+  shareTweakNotice.value = ok ? '微调文案已复制，默认模板未修改' : '复制失败，请手动选择'
+}
 
 // 四阶段口径复用任务页的同一份判定，动态分母也一致。
 const stages = computed(() => (progress.value === null ? [] : taskStages(stageInputOf(stageInputOfSource()))))
@@ -431,6 +455,9 @@ function resetPostState(): void {
   form.value = { title: '', description: '', authorName: '', tagsText: '' }
   revealSet.reset()
   lightbox.value = null
+  shareTweakOpen.value = false
+  shareTweakDraft.value = ''
+  shareTweakNotice.value = ''
   failedThumbs.value = new Set()
   pendingPreview.value = new Set()
   disposeThumbs()
@@ -628,8 +655,10 @@ async function refreshViews(): Promise<void> {
 }
 
 async function copyShareText(): Promise<void> {
-  if (shareText.value === '') return
-  const ok = await copyText(shareText.value)
+  // 点击时重新读取本机模板，设置页刚保存的文案立即生效。
+  const text = buildShareText()
+  if (text === '') return
+  const ok = await copyText(text)
   notice.value = ok ? '分享文案已复制' : '分享文案复制失败，请手动选择'
 }
 
@@ -925,6 +954,27 @@ onBeforeUnmount(() => {
             >
               复制分享文案
             </button>
+            <button type="button" class="mt-1.5 text-xs text-muted transition hover:text-ink" @click="toggleShareTweak">
+              {{ shareTweakOpen ? '收起单次微调' : '单次微调本次文案' }}
+            </button>
+            <div v-if="shareTweakOpen" class="mt-2 space-y-2">
+              <p class="text-[11px] leading-relaxed text-muted">仅用于本次复制，不会修改设置中的默认文案。</p>
+              <textarea
+                v-model="shareTweakDraft"
+                rows="3"
+                aria-label="单次分享文案"
+                class="w-full rounded-lg border border-line-control bg-canvas px-3 py-2 text-xs leading-relaxed outline-none transition focus:border-brand focus:bg-surface"
+              ></textarea>
+              <button
+                type="button"
+                class="h-9 w-full rounded-lg bg-brand text-xs font-medium text-brand-ink transition hover:bg-brand-strong disabled:opacity-50"
+                :disabled="shareTweakDraft.trim() === ''"
+                @click="copyTweakedShareText"
+              >
+                复制微调后文案
+              </button>
+              <p v-if="shareTweakNotice !== ''" class="text-[11px] text-muted" aria-live="polite">{{ shareTweakNotice }}</p>
+            </div>
             <p class="mt-1.5 text-[11px] leading-relaxed text-muted">{{ shareUrl === '' ? '发布完成、公开且未撤回后才能复制地址与文案。' : '文案按本机分享模板生成。' }}</p>
             <ul v-if="detail.telegraph_urls.length > 1" class="mt-2 space-y-1">
               <li v-for="(url, index) in detail.telegraph_urls" :key="url" class="flex items-center gap-2 text-xs text-muted">

@@ -190,3 +190,15 @@ test('取消修改：未改动直接返回，有改动先确认', () => {
   assert.ok(body.includes('window.confirm('), '有改动弹确认框')
   assert.ok(body.includes('router.push(`/posts/${String(target)}`)'), '返回图集详情')
 })
+
+test('详情页单次微调只影响本次复制，切帖清空草稿', () => {
+  const view = readFileSync(new URL('../src/views/PostDetailView.vue', import.meta.url), 'utf8')
+  assert.ok(view.includes('单次微调本次文案'), '提供折叠入口')
+  assert.ok(view.includes('仅用于本次复制，不会修改设置中的默认文案'), '说明不改默认')
+  assert.ok(view.includes('复制微调后文案'), '微调复制按钮')
+  assert.ok(view.includes('function buildShareText'), '按帖子渲染分享文案')
+  assert.ok(view.includes('const shareTweakOpen = ref(false)'), '默认收起')
+  assert.ok(view.includes("shareTweakOpen.value = false\n  shareTweakDraft.value = ''"), '切帖清空微调草稿')
+  const click = view.slice(view.indexOf('async function copyShareText'), view.indexOf('async function copyShareText') + 500)
+  assert.ok(click.includes('buildShareText()'), '一键复制点击时读取最新模板')
+})

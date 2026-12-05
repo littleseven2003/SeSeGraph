@@ -37,6 +37,12 @@ import {
   serverUploadConcurrency,
 } from '../utils/upload-pref.ts'
 import { fetchGallery, fetchPostDetail, type GalleryItem } from '../api/gallery.ts'
+import {
+  SHARE_PLACEHOLDERS,
+  readShareTemplate,
+  renderShareText,
+  saveShareTemplate,
+} from '../utils/gallery.ts'
 import { fetchMediaBlob, uploadThumb } from '../api/posts.ts'
 import { renderThumb, THUMB_MAX_PIXELS } from '../utils/thumbs.ts'
 import {
@@ -194,6 +200,40 @@ function setCardStatus(key: string, state: CardState, message: string): void {
     }, 3000)
   }
 }
+// 默认分享文案只保存在本机：沿用画廊同一套存储键与占位符，保存后详情页立即使用。
+const initialShareTemplate = readShareTemplate(typeof window === 'undefined' ? undefined : window.localStorage)
+const shareTemplateDraft = ref(initialShareTemplate)
+const shareTemplateSaved = ref(initialShareTemplate)
+const shareTemplatePreview = computed(() =>
+  renderShareText(shareTemplateDraft.value, {
+    title: '夏日海边写真',
+    description: '这组图片的说明文字',
+    url: 'https://telegra.ph/Example-1',
+    count: 12,
+    tags: ['海边', '夏日'],
+    published_at: '2026-12-03',
+  }),
+)
+function insertSharePlaceholder(token: string): void {
+  shareTemplateDraft.value = shareTemplateDraft.value + token
+}
+function saveShareTemplateDraft(): void {
+  shareTemplateSaved.value = saveShareTemplate(
+    typeof window === 'undefined' ? undefined : window.localStorage,
+    shareTemplateDraft.value,
+  )
+  shareTemplateDraft.value = shareTemplateSaved.value
+  setCardStatus('share-template', 'saved', '已保存默认分享文案')
+}
+function resetShareTemplateDraft(): void {
+  shareTemplateSaved.value = saveShareTemplate(
+    typeof window === 'undefined' ? undefined : window.localStorage,
+    '',
+  )
+  shareTemplateDraft.value = shareTemplateSaved.value
+  setCardStatus('share-template', 'saved', '已恢复默认模板')
+}
+
 // cardKeyFor 按本次提交的字段组挑出对应卡片，一次保存只反馈在一张卡上。
 function cardKeyFor(keys: SettingsPatchKey[]): string {
   const order: [SettingsPatchKey, string][] = [
@@ -232,6 +272,7 @@ const SETTING_NAV: { id: string; label: string; group?: string; target: string }
   { id: 'check', label: '连通性自检', target: 'check' },
   { id: 'meta', label: '元信息解析', group: '使用偏好', target: 'meta' },
   { id: 'upload', label: '上传默认', target: 'upload' },
+  { id: 'share-template', label: '默认分享文案', target: 'share-template' },
   { id: 'theme', label: '颜色模式', target: 'theme' },
   { id: 'traffic', label: '流量看护', group: '存储与维护', target: 'traffic' },
   { id: 'maintenance', label: '备份与缓存', target: 'backup' },
@@ -1386,6 +1427,53 @@ onBeforeUnmount(() => {
                 <template #hint>默认画质保存后影响新任务；同时上传数本机即时生效。</template>
                 <template #actions>
                   <button type="button" :disabled="saving" :class="BTN_PRIMARY" @click="save(['upload'])">保存上传默认</button>
+                </template>
+              </SettingsCard>
+
+              <SettingsCard
+                id="share-template"
+                title="默认分享文案"
+                desc="用于图集详情页一键生成分享文案，保存在当前浏览器本机。"
+                badge="本机生效"
+                :dirty="shareTemplateDraft !== shareTemplateSaved"
+                :state="statusOf('share-template').state"
+                :message="statusOf('share-template').message"
+              >
+                <label class="block">
+                  <span class="text-xs font-medium text-muted">分享模板</span>
+                  <textarea
+                    v-model="shareTemplateDraft"
+                    rows="3"
+                    aria-label="分享文案模板"
+                    class="mt-1 w-full rounded-lg border border-line-control bg-canvas px-3 py-2 text-xs leading-relaxed outline-none transition focus:border-brand focus:bg-surface"
+                  ></textarea>
+                  <p class="mt-1 text-xs text-muted">支持占位符，留空保存等于恢复默认模板。</p>
+                </label>
+
+                <div>
+                  <p class="text-xs font-medium text-muted">插入占位符</p>
+                  <div class="mt-1 flex flex-wrap gap-1.5">
+                    <button
+                      v-for="token in SHARE_PLACEHOLDERS"
+                      :key="token"
+                      type="button"
+                      class="inline-flex h-8 items-center rounded-md border border-line bg-canvas px-2 font-mono text-[11px] text-muted transition hover:border-ink/25 hover:text-ink"
+                      @click="insertSharePlaceholder(token)"
+                    >
+                      {{ token }}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <p class="text-xs font-medium text-muted">效果预览</p>
+                  <p class="mt-1 whitespace-pre-line rounded-lg bg-canvas px-3 py-2.5 text-xs leading-relaxed text-muted">{{ shareTemplatePreview }}</p>
+                </div>
+
+                <template #hint>保存后立即用于后续分享；支持随时恢复默认。</template>
+                <template #actions>
+                  <button type="button" :class="BTN_SECONDARY" @click="resetShareTemplateDraft">恢复默认</button>
+                  <button type="button" :class="BTN_PRIMARY" @click="saveShareTemplateDraft">保存默认文案</button>
                 </template>
               </SettingsCard>
 
