@@ -202,3 +202,12 @@ test('详情页单次微调只影响本次复制，切帖清空草稿', () => {
   const click = view.slice(view.indexOf('async function copyShareText'), view.indexOf('async function copyShareText') + 500)
   assert.ok(click.includes('buildShareText()'), '一键复制点击时读取最新模板')
 })
+
+test('私有或不可分享的图集同样禁用单次微调与复制', () => {
+  const view = readFileSync(new URL('../src/views/PostDetailView.vue', import.meta.url), 'utf8')
+  assert.ok(view.includes('const canShare = computed(() => shareText.value !== \'\')'), '微调与主复制共用可分享门禁')
+  assert.ok(view.includes(':disabled="!canShare"'), '不可分享时微调入口禁用')
+  assert.ok(view.includes('if (!canShare.value) return'), '不可分享时点击不展开')
+  assert.ok(view.includes('if (!canShare.value || shareTweakDraft.value.trim() === \'\') return'), '不可分享时不执行复制')
+  assert.ok(view.includes('v-if="canShare && shareTweakOpen"'), '不可分享时不渲染微调框')
+})

@@ -983,7 +983,8 @@ watch(activeSection, revealActiveNav)
 // 偏移取 scroll-mt-36 的 144px 略多，锚点定位后的区块才会被认作当前项。
 function syncActiveFromScroll(): void {
   if (pendingJump !== '') return
-  const offset = 152
+  // 与卡片 scroll-margin 使用同一份动态偏移，另加 8px 容差，锚点落位后不会被前一项抢走。
+  const offset = anchorOffset.value + 8
   let current = SETTING_NAV[0]?.id ?? ''
   for (const item of SETTING_NAV) {
     const element = document.getElementById(item.target)

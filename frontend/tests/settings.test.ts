@@ -420,7 +420,7 @@ test('设置页四组十项常驻渲染，旧锚点静默映射', () => {
     assert.ok(next > at, `正文顺序不符：${id}`)
     at = next
   }
-  assert.ok(view.includes('const offset = 152'), '偏移与 scroll-mt-36 对齐，锚点定位后即认作当前项')
+  assert.ok(view.includes('const offset = anchorOffset.value + 8'), '滚动阈值复用动态偏移并保留 8px 容差')
   assert.ok(view.includes('function holdJump'), '主动跳转期间按住选中项')
   assert.ok(view.includes('pendingJump !== \'\') return') || view.includes("pendingJump !== '' ) return") || view.includes("if (pendingJump !== '') return"), '主动跳转期间按住高亮不被沿途卡片抢走')
   assert.ok(view.includes('LEGACY_ANCHORS'), '旧锚点映射表')

@@ -357,12 +357,16 @@ function buildShareText(): string {
 // 分享文案与画廊抽屉同源：本机模板 + 同一套占位符渲染，整帖不可分享时一并禁用。
 const shareText = computed(buildShareText)
 
+// canShare 与主复制按钮共用同一门禁：私有、撤回、待删除、发布未完成都不允许微调复制。
+const canShare = computed(() => shareText.value !== '')
+
 // 单次微调只影响本次复制，不写回本机默认模板；切帖时草稿一并清空。
 const shareTweakOpen = ref(false)
 const shareTweakDraft = ref('')
 const shareTweakNotice = ref('')
 
 function toggleShareTweak(): void {
+  if (!canShare.value) return
   if (shareTweakOpen.value) {
     shareTweakOpen.value = false
     return
@@ -373,10 +377,14 @@ function toggleShareTweak(): void {
 }
 
 async function copyTweakedShareText(): Promise<void> {
-  if (shareTweakDraft.value.trim() === '') return
+  if (!canShare.value || shareTweakDraft.value.trim() === '') return
   const ok = await copyText(shareTweakDraft.value)
   shareTweakNotice.value = ok ? '微调文案已复制，默认模板未修改' : '复制失败，请手动选择'
 }
+
+watch(canShare, (ok) => {
+  if (!ok) shareTweakOpen.value = false
+})
 
 // 四阶段口径复用任务页的同一份判定，动态分母也一致。
 const stages = computed(() => (progress.value === null ? [] : taskStages(stageInputOf(stageInputOfSource()))))
@@ -954,10 +962,15 @@ onBeforeUnmount(() => {
             >
               复制分享文案
             </button>
-            <button type="button" class="mt-1.5 text-xs text-muted transition hover:text-ink" @click="toggleShareTweak">
+            <button
+              type="button"
+              class="mt-1.5 text-xs text-muted transition hover:text-ink disabled:opacity-40 disabled:hover:text-muted"
+              :disabled="!canShare"
+              @click="toggleShareTweak"
+            >
               {{ shareTweakOpen ? '收起单次微调' : '单次微调本次文案' }}
             </button>
-            <div v-if="shareTweakOpen" class="mt-2 space-y-2">
+            <div v-if="canShare && shareTweakOpen" class="mt-2 space-y-2">
               <p class="text-[11px] leading-relaxed text-muted">仅用于本次复制，不会修改设置中的默认文案。</p>
               <textarea
                 v-model="shareTweakDraft"
