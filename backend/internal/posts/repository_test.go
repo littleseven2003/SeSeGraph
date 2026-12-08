@@ -631,8 +631,11 @@ func TestApplyEditDraftSwitchesPublicVersionMembers(t *testing.T) {
 	if _, err := repo.PublicImage(ctx, code2); err != nil {
 		t.Fatalf("切前 k2 应可读: %v", err)
 	}
-	// 待提交版本：保留 k1、移除 k2、新增 k3。
-	if err := repo.SaveEditDraft(ctx, EditDraft{PostID: id, Title: "新版", Keys: []string{"k1", "k3"}, Tags: []string{}}); err != nil {
+	// 待提交版本：保留 k1、移除 k2、新增 k3，并带上新的选填元信息。
+	if err := repo.SaveEditDraft(ctx, EditDraft{
+		PostID: id, Title: "新版", Keys: []string{"k1", "k3"}, Tags: []string{},
+		DownloadURL: "https://pan.example.com/s/new", ProcessMethod: "原图直出",
+	}); err != nil {
 		t.Fatalf("保存待提交版本失败: %v", err)
 	}
 	if _, err := repo.StageEditDraft(ctx, id); err != nil {
@@ -643,6 +646,13 @@ func TestApplyEditDraftSwitchesPublicVersionMembers(t *testing.T) {
 	}
 	if _, err := repo.ApplyEditDraft(ctx, id); err != nil {
 		t.Fatalf("应用版本失败: %v", err)
+	}
+	applied, err := repo.Get(ctx, id)
+	if err != nil {
+		t.Fatalf("读取应用后的帖子失败: %v", err)
+	}
+	if applied.DownloadURL != "https://pan.example.com/s/new" || applied.ProcessMethod != "原图直出" {
+		t.Errorf("应用后的选填字段 = %q/%q", applied.DownloadURL, applied.ProcessMethod)
 	}
 	// 保留项短码不变、仍可读。
 	if _, err := repo.PublicImage(ctx, code1); err != nil {

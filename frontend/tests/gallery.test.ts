@@ -471,12 +471,65 @@ test('悬停与键盘聚焦都不揭开模糊，只有显式点按解锁', () =>
 
 test('metadataFromDetail 填充编辑草稿', () => {
   const draft = metadataFromDetail({ title: '标题', description: '说明', author_name: 'SeSe' })
-  assert.deepEqual(draft, { title: '标题', description: '说明', authorName: 'SeSe', tagsText: '' })
+  assert.deepEqual(draft, {
+    title: '标题',
+    description: '说明',
+    authorName: 'SeSe',
+    downloadUrl: '',
+    processMethod: '',
+    tagsText: '',
+  })
 })
 
 test('metadataFromDetail 带回已有标签', () => {
   const draft = metadataFromDetail({ title: '标题', description: '说明', author_name: 'SeSe', tags: ['红叶', '京都'] })
   assert.equal(draft.tagsText, '红叶，京都')
+})
+
+test('metadataFromDetail 带回下载链接与处理方式', () => {
+  const draft = metadataFromDetail({
+    title: '标题',
+    description: '说明',
+    author_name: 'SeSe',
+    download_url: 'https://pan.example.com/s/abc',
+    process_method: '原图直出',
+  })
+  assert.equal(draft.downloadUrl, 'https://pan.example.com/s/abc')
+  assert.equal(draft.processMethod, '原图直出')
+})
+
+test('分享模板支持下载链接与处理方式占位符', () => {
+  const text = renderShareText('{{title}}\n下载：{{download_url}}\n处理：{{process_method}}', {
+    title: '图集',
+    description: '',
+    url: '',
+    count: 1,
+    tags: [],
+    download_url: 'https://pan.example.com/s/abc',
+    process_method: '原图直出',
+  })
+  assert.equal(text, '图集\n下载：https://pan.example.com/s/abc\n处理：原图直出')
+  // 空值时整行省略，不会留下空的「下载：」。
+  const empty = renderShareText('{{title}}\n下载：{{download_url}}', {
+    title: '图集',
+    description: '',
+    url: '',
+    count: 1,
+    tags: [],
+    download_url: '',
+  })
+  assert.equal(empty, '图集')
+})
+
+test('validateMetadata 校验下载链接与处理方式', () => {
+  const base = { title: '标题', description: '', authorName: '' }
+  assert.equal(validateMetadata({ ...base, downloadUrl: 'https://pan.example.com/s/abc' }), '')
+  assert.equal(validateMetadata({ ...base, downloadUrl: 'magnet:?xt=urn:btih:abc' }), '')
+  assert.equal(validateMetadata({ ...base, downloadUrl: 'javascript:alert(1)' }), '下载链接的协议不受支持')
+  assert.equal(validateMetadata({ ...base, downloadUrl: 'https:///path' }), '下载链接缺少有效域名')
+  assert.equal(validateMetadata({ ...base, processMethod: '原图直出' }), '')
+  assert.equal(validateMetadata({ ...base, processMethod: '第'.repeat(101) }), '处理方式不超过 100 字')
+  assert.equal(validateMetadata({ ...base, processMethod: '第一行\n第二行' }), '处理方式只能是单行文本')
 })
 
 test('validateMetadata 校验标签数量与长度', () => {

@@ -179,3 +179,30 @@ func TestPaginateRejectsOversizedNodeInMiddle(t *testing.T) {
 		t.Fatalf("错误 = %v，期望 ErrContentTooLarge", err)
 	}
 }
+
+// TestSafeHrefOnlyAllowsClickableSchemes 验证发布前只把可点击的安全 scheme 渲染成链接。
+func TestSafeHrefOnlyAllowsClickableSchemes(t *testing.T) {
+	safe := []string{
+		"https://pan.example.com/s/abc",
+		"http://example.com/file.zip",
+		"magnet:?xt=urn:btih:abc",
+	}
+	for _, raw := range safe {
+		if !SafeHref(raw) {
+			t.Errorf("%q 应允许生成链接", raw)
+		}
+	}
+	unsafe := []string{
+		"javascript:alert(1)",
+		"data:text/html;base64,PHNjcmlwdD4=",
+		"file:///etc/passwd",
+		"pikpak://drive/share/abc",
+		"https:///path",
+		"",
+	}
+	for _, raw := range unsafe {
+		if SafeHref(raw) {
+			t.Errorf("%q 不应生成链接", raw)
+		}
+	}
+}

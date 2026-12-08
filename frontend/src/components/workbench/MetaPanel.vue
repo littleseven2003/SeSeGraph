@@ -58,6 +58,8 @@ function applyFromPackage(): void {
     description: parsed.description || draft.value.description,
     tags: parsed.tags.length > 0 ? parsed.tags : draft.value.tags,
     author: parsed.author || draft.value.author,
+    downloadUrl: parsed.downloadUrl || draft.value.downloadUrl,
+    processMethod: parsed.processMethod || draft.value.processMethod,
   }
 }
 </script>
@@ -67,7 +69,7 @@ function applyFromPackage(): void {
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div>
         <h2 class="text-base font-semibold">元信息</h2>
-        <p class="mt-0.5 text-xs text-muted">标题必填，说明、标签与作者会写入图集记录。</p>
+        <p class="mt-0.5 text-xs text-muted">标题必填，说明、标签、作者、下载链接与处理方式会写入图集记录。</p>
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
@@ -126,6 +128,32 @@ function applyFromPackage(): void {
           class="mt-1 h-11 w-full rounded-xl border border-line bg-surface px-3 text-sm outline-none transition focus:border-brand"
           :disabled="props.disabled"
           @input="draft = { ...draft, author: ($event.target as HTMLInputElement).value }"
+        />
+      </label>
+
+      <label class="block">
+        <span class="text-xs font-medium text-muted">下载链接（选填）</span>
+        <input
+          :value="draft.downloadUrl"
+          type="text"
+          maxlength="2048"
+          placeholder="https://pan.example.com/s/abc 或 magnet:?xt=..."
+          class="mt-1 h-11 w-full rounded-xl border border-line bg-surface px-3 text-sm outline-none transition focus:border-brand"
+          :disabled="props.disabled"
+          @input="draft = { ...draft, downloadUrl: ($event.target as HTMLInputElement).value }"
+        />
+      </label>
+
+      <label class="block">
+        <span class="text-xs font-medium text-muted">处理方式（选填）</span>
+        <input
+          :value="draft.processMethod"
+          type="text"
+          maxlength="100"
+          placeholder="例如：原图直出 / 已压缩"
+          class="mt-1 h-11 w-full rounded-xl border border-line bg-surface px-3 text-sm outline-none transition focus:border-brand"
+          :disabled="props.disabled"
+          @input="draft = { ...draft, processMethod: ($event.target as HTMLInputElement).value }"
         />
       </label>
 

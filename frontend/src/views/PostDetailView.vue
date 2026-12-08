@@ -41,7 +41,7 @@ const notice = ref('')
 
 // 编辑态与表单，保存时只提交这一份元信息。
 const editing = ref(false)
-const form = ref({ title: '', description: '', authorName: '', tagsText: '' })
+const form = ref({ title: '', description: '', authorName: '', downloadUrl: '', processMethod: '', tagsText: '' })
 // 媒体列表的防社死揭罩：鼠标点图先揭开，移出图片即回遮；触屏/键盘短时回遮，眼睛按钮常开。
 const revealSet = useRevealSet(blurEnabled)
 const lightbox = ref<number | null>(null)
@@ -351,6 +351,8 @@ function buildShareText(): string {
     count: post.image_count,
     tags: post.tags,
     published_at: formatPublishedDate(post.published_at),
+    download_url: post.download_url,
+    process_method: post.process_method,
   })
 }
 
@@ -445,6 +447,12 @@ function messageOf(cause: unknown): string {
   return '网络异常，请稍后重试'
 }
 
+// safeHref 只让浏览器可直接打开的安全 scheme 变成链接，其余按纯文本展示。
+function safeHref(value: string): string {
+  const trimmed = value.trim()
+  return /^(https?:\/\/|magnet:)/i.test(trimmed) ? trimmed : ''
+}
+
 // resetPostState 切帖时复位全部逐帖状态：失败标记、遮罩、弹层与本地小图都不带到下一帖。
 // 同时自增 epoch，让旧帖晚到的详情、进度与缩略图回写全部作废。
 function resetPostState(): void {
@@ -460,7 +468,7 @@ function resetPostState(): void {
   notice.value = ''
   editing.value = false
   confirmDelete.value = false
-  form.value = { title: '', description: '', authorName: '', tagsText: '' }
+  form.value = { title: '', description: '', authorName: '', downloadUrl: '', processMethod: '', tagsText: '' }
   revealSet.reset()
   lightbox.value = null
   shareTweakOpen.value = false
@@ -494,6 +502,8 @@ async function load(): Promise<void> {
       title: detailResult.title,
       description: detailResult.description,
       authorName: detailResult.author_name,
+      downloadUrl: detailResult.download_url,
+      processMethod: detailResult.process_method,
       tagsText: detailResult.tags.join('，'),
     }
     canRestore.value = (detailResult.publish_error ?? '').trim() !== ''
@@ -567,6 +577,8 @@ function cancelEdit(): void {
       title: detail.value.title,
       description: detail.value.description,
       authorName: detail.value.author_name,
+      downloadUrl: detail.value.download_url,
+      processMethod: detail.value.process_method,
       tagsText: detail.value.tags.join('，'),
     }
   }
@@ -578,6 +590,8 @@ async function saveMeta(): Promise<void> {
       title: form.value.title.trim(),
       description: form.value.description.trim(),
       author_name: form.value.authorName.trim(),
+      download_url: form.value.downloadUrl.trim(),
+      process_method: form.value.processMethod.trim(),
       tags: splitTags(form.value.tagsText),
     })
     editing.value = false
@@ -912,6 +926,14 @@ onBeforeUnmount(() => {
               <dl class="mt-3 space-y-2 text-sm">
                 <div class="flex items-start justify-between gap-3"><dt class="shrink-0 text-xs text-muted">创建</dt><dd class="text-right">{{ formatPublishedAt(detail.created_at) }}</dd></div>
                 <div class="flex items-start justify-between gap-3"><dt class="shrink-0 text-xs text-muted">作者</dt><dd class="text-right">{{ detail.author_name === '' ? '—' : detail.author_name }}</dd></div>
+                <div v-if="detail.process_method !== ''" class="flex items-start justify-between gap-3"><dt class="shrink-0 text-xs text-muted">处理方式</dt><dd class="min-w-0 break-words text-right">{{ detail.process_method }}</dd></div>
+                <div v-if="detail.download_url !== ''" class="flex items-start justify-between gap-3">
+                  <dt class="shrink-0 text-xs text-muted">下载链接</dt>
+                  <dd class="min-w-0 break-all text-right">
+                    <a v-if="safeHref(detail.download_url) !== ''" :href="safeHref(detail.download_url)" target="_blank" rel="noreferrer noopener" class="text-brand-strong hover:underline">{{ detail.download_url }}</a>
+                    <span v-else>{{ detail.download_url }}</span>
+                  </dd>
+                </div>
                 <div class="border-t border-line/70 pt-2">
                   <dt class="text-xs text-muted">标签</dt>
                   <dd class="mt-1 flex flex-wrap gap-1">
@@ -934,6 +956,12 @@ onBeforeUnmount(() => {
               </label>
               <label class="block"><span class="text-xs text-muted">作者</span>
                 <input v-model="form.authorName" class="mt-1 h-10 w-full rounded-lg border border-line bg-canvas px-3 text-sm outline-none focus:border-line-control" maxlength="40" />
+              </label>
+              <label class="block"><span class="text-xs text-muted">下载链接（选填）</span>
+                <input v-model="form.downloadUrl" type="text" maxlength="2048" class="mt-1 h-10 w-full rounded-lg border border-line bg-canvas px-3 text-sm outline-none focus:border-line-control" />
+              </label>
+              <label class="block"><span class="text-xs text-muted">处理方式（选填）</span>
+                <input v-model="form.processMethod" type="text" maxlength="100" class="mt-1 h-10 w-full rounded-lg border border-line bg-canvas px-3 text-sm outline-none focus:border-line-control" />
               </label>
               <label class="block"><span class="text-xs text-muted">标签（用逗号分隔）</span>
                 <input v-model="form.tagsText" class="mt-1 h-10 w-full rounded-lg border border-line bg-canvas px-3 text-sm outline-none focus:border-line-control" />

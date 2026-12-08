@@ -8,7 +8,7 @@ import (
 )
 
 // SchemaVersion 是当前代码期望的数据库结构版本，写入 SQLite 的 user_version。
-const SchemaVersion = 22
+const SchemaVersion = 23
 
 // schemaStatements 是首次建库所需的语句，顺序即执行顺序。
 var schemaStatements = []string{
@@ -22,6 +22,8 @@ var schemaStatements = []string{
 		title TEXT NOT NULL,
 		description TEXT DEFAULT '',
 		author_name TEXT DEFAULT '',
+		download_url TEXT NOT NULL DEFAULT '',
+		process_method TEXT NOT NULL DEFAULT '',
 		cover_thumb_path TEXT DEFAULT '',
 		telegraph_urls TEXT DEFAULT '[]',
 		telegraph_paths TEXT DEFAULT '[]',
@@ -69,6 +71,8 @@ var schemaStatements = []string{
 		title TEXT DEFAULT '',
 		description TEXT DEFAULT '',
 		author_name TEXT DEFAULT '',
+		download_url TEXT NOT NULL DEFAULT '',
+		process_method TEXT NOT NULL DEFAULT '',
 		tags_json TEXT DEFAULT '[]',
 		keys_json TEXT DEFAULT '[]',
 		cover_sort_order INTEGER NOT NULL DEFAULT 0,
@@ -338,6 +342,20 @@ func Migrate(ctx context.Context, handle *sql.DB) error {
 	// Worker 显式交还标记：处理完当前项、把任务放回队列时置 1，编辑端据此判断可重排。
 	if err := ensureColumn(ctx, tx, "posts", "worker_released", "ALTER TABLE posts ADD COLUMN worker_released INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return errors.New("升级 Worker 交还标记失败")
+	}
+	// 旧库升级：下载链接与处理方式都是选填元信息，统一按「缺省空串」补齐，
+	// 升级后旧帖子读出来仍是空串，不需要额外回填。
+	if err := ensureColumn(ctx, tx, "posts", "download_url", "ALTER TABLE posts ADD COLUMN download_url TEXT NOT NULL DEFAULT ''"); err != nil {
+		return errors.New("升级下载链接字段失败")
+	}
+	if err := ensureColumn(ctx, tx, "posts", "process_method", "ALTER TABLE posts ADD COLUMN process_method TEXT NOT NULL DEFAULT ''"); err != nil {
+		return errors.New("升级处理方式字段失败")
+	}
+	if err := ensureColumn(ctx, tx, "post_edit_drafts", "download_url", "ALTER TABLE post_edit_drafts ADD COLUMN download_url TEXT NOT NULL DEFAULT ''"); err != nil {
+		return errors.New("升级待提交下载链接字段失败")
+	}
+	if err := ensureColumn(ctx, tx, "post_edit_drafts", "process_method", "ALTER TABLE post_edit_drafts ADD COLUMN process_method TEXT NOT NULL DEFAULT ''"); err != nil {
+		return errors.New("升级待提交处理方式字段失败")
 	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
 		return errors.New("写入数据库结构版本失败")

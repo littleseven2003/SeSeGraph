@@ -193,7 +193,7 @@ func (p *Publisher) publish(ctx context.Context, postID int64, pageAPI PageAPI) 
 	}
 
 	images := orderForPublish(info.Images, info.CoverSortOrder)
-	body := buildBody(p.publicURL, info.Description, images)
+	body := buildBodyWithMeta(p.publicURL, info.Description, info.DownloadURL, info.ProcessMethod, images)
 	pages, err := telegraph.Paginate(body)
 	if err != nil {
 		return err
@@ -313,15 +313,23 @@ func slugPageTitle(slug string, page int) string {
 	return fmt.Sprintf("%s-%d", slug, page)
 }
 
-// buildBody 生成正文节点：说明段落与逐张图片。
+// buildBody 生成正文节点：说明段落与逐张图片，不含下载链接与处理方式。
+// 保留这个入口给旧调用方与测试，实际发布统一走 buildBodyWithMeta。
 func buildBody(publicURL, description string, images []posts.Image) []telegraph.Node {
-	nodes := make([]telegraph.Node, 0, len(images)+4)
+	return buildBodyWithMeta(publicURL, description, "", "", images)
+}
+
+// buildBodyWithMeta 生成正文节点：说明段落、元信息区域与逐张图片。
+// 处理方式与下载链接非空时进入正文元信息区域；下载链接只在安全 scheme 下可点击。
+func buildBodyWithMeta(publicURL, description, downloadURL, processMethod string, images []posts.Image) []telegraph.Node {
+	nodes := make([]telegraph.Node, 0, len(images)+6)
 	for _, line := range strings.Split(description, "\n") {
 		line = strings.TrimSpace(line)
 		if line != "" {
 			nodes = append(nodes, telegraph.Paragraph(line))
 		}
 	}
+	nodes = append(nodes, metaNodes(downloadURL, processMethod)...)
 	for index, image := range images {
 		src := publicURL + imagePathPattern + image.ShortCode
 		if image.MimeType == posts.MimeVideoMP4 {
@@ -348,6 +356,28 @@ func buildBody(publicURL, description string, images []posts.Image) []telegraph.
 		})
 	}
 	return nodes
+}
+
+// metaNodes 生成正文里的元信息区域：先处理方式，再下载链接。
+// 链接只会用 http、https 或 magnet 渲染成 <a>；其它 scheme 退化成纯文本，避免可执行链接。
+func metaNodes(downloadURL, processMethod string) []telegraph.Node {
+	downloadURL = strings.TrimSpace(downloadURL)
+	processMethod = strings.TrimSpace(processMethod)
+	nodes := make([]telegraph.Node, 0, 2)
+	if processMethod != "" {
+		nodes = append(nodes, telegraph.Paragraph("处理方式："+processMethod))
+	}
+	if downloadURL == "" {
+		return nodes
+	}
+	if telegraph.SafeHref(downloadURL) {
+		nodes = append(nodes, telegraph.Node{
+			Tag:      "p",
+			Children: []any{"下载链接：", telegraph.Link(downloadURL, "点击下载")},
+		})
+		return nodes
+	}
+	return append(nodes, telegraph.Paragraph("下载链接："+downloadURL))
 }
 
 // pageTitle 在多页时补上 (i/n) 标记。

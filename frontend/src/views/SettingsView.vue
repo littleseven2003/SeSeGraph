@@ -212,6 +212,8 @@ const shareTemplatePreview = computed(() =>
     count: 12,
     tags: ['海边', '夏日'],
     published_at: '2026-12-03',
+    download_url: 'https://pan.example.com/s/example',
+    process_method: '原图直出',
   }),
 )
 function insertSharePlaceholder(token: string): void {

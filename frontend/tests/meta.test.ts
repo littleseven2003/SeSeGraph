@@ -24,6 +24,30 @@ test('键值模式解析标题、说明、标签与作者', () => {
   assert.equal(meta.author, '小林')
 })
 
+test('键值模式解析下载链接与处理方式，并支持中英文别名', () => {
+  const text = [
+    '标题：秋日登山',
+    '下载链接：https://pan.example.com/s/abc',
+    '处理方式：原图直出',
+  ].join('\n')
+  const meta = parseMetaText(text, 'key-value')
+  assert.equal(meta.downloadUrl, 'https://pan.example.com/s/abc')
+  assert.equal(meta.processMethod, '原图直出')
+
+  const aliases = parseMetaText('title: Autumn\ndownload: magnet:?xt=urn:btih:abc\nprocess: 压缩包', 'key-value')
+  assert.equal(aliases.downloadUrl, 'magnet:?xt=urn:btih:abc')
+  assert.equal(aliases.processMethod, '压缩包')
+  const snake = parseMetaText('title: Autumn\ndownload_url: https://example.com/a\nprocess_method: 直出', 'key-value')
+  assert.equal(snake.downloadUrl, 'https://example.com/a')
+  assert.equal(snake.processMethod, '直出')
+})
+
+test('首行标题模式的两个新字段默认为空串', () => {
+  const meta = parseMetaText('标题\n正文', 'first-line')
+  assert.equal(meta.downloadUrl, '')
+  assert.equal(meta.processMethod, '')
+})
+
 test('键值模式支持英文键与半角冒号', () => {
   const meta = parseMetaText('title: Autumn\ntags: outdoor, hike', 'key-value')
   assert.equal(meta.title, 'Autumn')
@@ -37,8 +61,9 @@ test('键值模式无命中时回退首行标题', () => {
 })
 
 test('空文本不报错，返回空元信息', () => {
-  assert.deepEqual(parseMetaText('', 'key-value'), { title: '', description: '', tags: [], author: '' })
-  assert.deepEqual(parseMetaText('   \n  ', 'first-line'), { title: '', description: '', tags: [], author: '' })
+  const empty = { title: '', description: '', tags: [], author: '', downloadUrl: '', processMethod: '' }
+  assert.deepEqual(parseMetaText('', 'key-value'), empty)
+  assert.deepEqual(parseMetaText('   \n  ', 'first-line'), empty)
 })
 
 test('标签去重并忽略空白项', () => {
@@ -56,6 +81,8 @@ test('工作台按设置解析方式预填导入内容', () => {
   const firstLine = prefillFromMeta(text, 'first-line')
   assert.equal(firstLine.title, '标题: 键值标题')
   assert.notEqual(firstLine.title, keyValue.title)
+  assert.equal(keyValue.downloadUrl, '')
+  assert.equal(keyValue.processMethod, '')
 })
 
 const META_NAMES = ['info.txt', 'meta.txt', 'readme.txt']
@@ -64,12 +91,14 @@ test('文件夹入口按 metaNames 顺序挑出元信息文件（键值模式预
   const files = [{ name: '旅行/照片1.jpg' }, { name: '旅行/照片2.png' }, { name: '旅行/INFO.TXT' }]
   const index = pickMetaFileIndex(files, META_NAMES)
   assert.equal(index, 2, '大小写不敏感，命中子目录里的 info.txt')
-  const text = ['标题：海边旅行', '说明：三天两夜的记录', '标签：海边, 旅行', '作者：小七'].join('\n')
+  const text = ['标题：海边旅行', '说明：三天两夜的记录', '标签：海边, 旅行', '作者：小七', '下载链接：https://pan.example.com/s/trip', '处理方式：已压缩'].join('\n')
   const meta = prefillFromMeta(text, 'key-value')
   assert.equal(meta.title, '海边旅行')
   assert.equal(meta.description, '三天两夜的记录')
   assert.deepEqual(meta.tags, ['海边', '旅行'])
   assert.equal(meta.author, '小七')
+  assert.equal(meta.downloadUrl, 'https://pan.example.com/s/trip')
+  assert.equal(meta.processMethod, '已压缩')
 })
 
 test('文件夹入口首行模式预填：无匹配键时首行当标题', () => {

@@ -35,6 +35,8 @@ type galleryItemResponse struct {
 	Disabled           bool     `json:"disabled"`
 	Tags               []string `json:"tags"`
 	TelegraphURLs      []string `json:"telegraph_urls"`
+	DownloadURL        string   `json:"download_url"`
+	ProcessMethod      string   `json:"process_method"`
 	PublishedAt        string   `json:"published_at"`
 	CreatedAt          string   `json:"created_at"`
 	UpdatedAt          string   `json:"updated_at"`
@@ -60,13 +62,15 @@ type galleryImageResponse struct {
 // galleryDetailResponse 是帖子详情的接口结构。
 type galleryDetailResponse struct {
 	galleryItemResponse
-	Description  string                 `json:"description"`
-	AuthorName   string                 `json:"author_name"`
-	UploadMode   string                 `json:"upload_mode"`
-	ErrorMessage string                 `json:"error_message,omitempty"`
-	PublishError string                 `json:"publish_error,omitempty"`
-	Paths        []string               `json:"telegraph_paths"`
-	Images       []galleryImageResponse `json:"images"`
+	Description   string                 `json:"description"`
+	AuthorName    string                 `json:"author_name"`
+	DownloadURL   string                 `json:"download_url"`
+	ProcessMethod string                 `json:"process_method"`
+	UploadMode    string                 `json:"upload_mode"`
+	ErrorMessage  string                 `json:"error_message,omitempty"`
+	PublishError  string                 `json:"publish_error,omitempty"`
+	Paths         []string               `json:"telegraph_paths"`
+	Images        []galleryImageResponse `json:"images"`
 	// PendingDelete 表示图集正在删除，前端据此停用分享并保留重试入口。
 	PendingDelete bool `json:"pending_delete"`
 	// PublicBaseURL 是拼接单图外链用的公开地址，未配置或结构不合法时为空。
@@ -119,6 +123,8 @@ func toGalleryItem(item posts.GalleryItem) galleryItemResponse {
 		Disabled:           item.IsDisabled,
 		Tags:               tags,
 		TelegraphURLs:      urls,
+		DownloadURL:        item.DownloadURL,
+		ProcessMethod:      item.ProcessMethod,
 		PublishedAt:        item.PublishedAt,
 		CreatedAt:          item.CreatedAt,
 		UpdatedAt:          item.UpdatedAt,
@@ -261,6 +267,8 @@ func postDetailHandler(deps Deps) gin.HandlerFunc {
 			galleryItemResponse: toGalleryItem(detail.GalleryItem),
 			Description:         detail.Description,
 			AuthorName:          detail.AuthorName,
+			DownloadURL:         detail.DownloadURL,
+			ProcessMethod:       detail.ProcessMethod,
 			UploadMode:          detail.UploadMode,
 			ErrorMessage:        detail.ErrorMessage,
 			PublishError:        detail.PublishError,

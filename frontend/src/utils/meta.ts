@@ -8,6 +8,10 @@ export interface PostMeta {
   description: string
   tags: string[]
   author: string
+  /** downloadUrl 是选填的下载链接，空串表示未填写。 */
+  downloadUrl: string
+  /** processMethod 是选填的处理方式说明，空串表示未填写。 */
+  processMethod: string
 }
 
 // 标签分隔符：只按中文逗号「，」与英文逗号「,」分割。
@@ -38,23 +42,35 @@ const KEY_ALIASES: Record<string, keyof PostMeta> = {
   标签: 'tags',
   author: 'author',
   作者: 'author',
+  download_url: 'downloadUrl',
+  download: 'downloadUrl',
+  downloadurl: 'downloadUrl',
+  下载链接: 'downloadUrl',
+  下载: 'downloadUrl',
+  process_method: 'processMethod',
+  process: 'processMethod',
+  processmethod: 'processMethod',
+  处理方式: 'processMethod',
+  处理: 'processMethod',
 }
 
 function parseFirstLine(lines: string[]): PostMeta {
   const firstIndex = lines.findIndex((line) => line.trim() !== '')
   if (firstIndex < 0) {
-    return { title: '', description: '', tags: [], author: '' }
+    return { title: '', description: '', tags: [], author: '', downloadUrl: '', processMethod: '' }
   }
   return {
     title: lines[firstIndex].trim(),
     description: lines.slice(firstIndex + 1).join('\n').trim(),
     tags: [],
     author: '',
+    downloadUrl: '',
+    processMethod: '',
   }
 }
 
 function parseKeyValue(lines: string[]): PostMeta | null {
-  const meta: PostMeta = { title: '', description: '', tags: [], author: '' }
+  const meta: PostMeta = { title: '', description: '', tags: [], author: '', downloadUrl: '', processMethod: '' }
   let matched = false
   const descriptionLines: string[] = []
   for (const line of lines) {
@@ -94,6 +110,8 @@ export function prefillFromMeta(text: string, mode: ParseMode): PostMeta {
     description: parsed.description,
     tags: parsed.tags,
     author: parsed.author,
+    downloadUrl: parsed.downloadUrl,
+    processMethod: parsed.processMethod,
   }
 }
 

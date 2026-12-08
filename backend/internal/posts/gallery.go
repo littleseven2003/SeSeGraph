@@ -82,6 +82,9 @@ type GalleryItem struct {
 	// ViewsCount 是上次同步到的累计浏览量，ViewsUpdatedAt 为空表示尚未同步。
 	ViewsCount     int
 	ViewsUpdatedAt string
+	// DownloadURL 与 ProcessMethod 是列表卡片附带的选填元信息，空串表示未填写。
+	DownloadURL   string
+	ProcessMethod string
 }
 
 // GalleryPage 是一页画廊结果。
@@ -113,6 +116,8 @@ type GalleryDetail struct {
 	PendingDelete bool
 	Description   string
 	AuthorName    string
+	DownloadURL   string
+	ProcessMethod string
 	UploadMode    string
 	ErrorMessage  string
 	PublishError  string
@@ -197,7 +202,8 @@ func (r *Repository) ListGallery(ctx context.Context, query GalleryQuery) (*Gall
 		        COALESCE(strftime('%Y-%m-%dT%H:%M:%SZ', p.published_at), ''),
 		        strftime('%Y-%m-%dT%H:%M:%SZ', p.created_at),
 		        strftime('%Y-%m-%dT%H:%M:%SZ', p.updated_at),
-		        p.views_count, COALESCE(strftime('%Y-%m-%dT%H:%M:%SZ', p.views_updated_at), '')
+		        p.views_count, COALESCE(strftime('%Y-%m-%dT%H:%M:%SZ', p.views_updated_at), ''),
+		        COALESCE(p.download_url, ''), COALESCE(p.process_method, '')
 		 FROM posts p`+where+` ORDER BY p.created_at DESC, p.id DESC LIMIT ? OFFSET ?`, pageArgs...)
 	if err != nil {
 		return nil, errors.New("读取画廊失败")
@@ -212,7 +218,8 @@ func (r *Repository) ListGallery(ctx context.Context, query GalleryQuery) (*Gall
 		var urls string
 		if err := rows.Scan(&item.ID, &item.Title, &item.DescriptionExcerpt, &item.CoverThumbPath, &item.ImageCount, &item.Status,
 			&item.PublishState, &public, &disabled, &urls, &item.PublishedAt,
-			&item.CreatedAt, &item.UpdatedAt, &item.ViewsCount, &item.ViewsUpdatedAt); err != nil {
+			&item.CreatedAt, &item.UpdatedAt, &item.ViewsCount, &item.ViewsUpdatedAt,
+			&item.DownloadURL, &item.ProcessMethod); err != nil {
 			return nil, errors.New("读取画廊失败")
 		}
 		item.IsPublic = public == 1
@@ -273,7 +280,9 @@ func (r *Repository) GalleryDetail(ctx context.Context, id int64) (*GalleryDetai
 	var public, disabled, pending int
 	var urls, paths string
 	err := r.handle.QueryRowContext(ctx,
-		`SELECT p.id, p.title, p.description, p.author_name, p.cover_thumb_path, p.image_count,
+		`SELECT p.id, p.title, p.description, p.author_name,
+		        COALESCE(p.download_url, ''), COALESCE(p.process_method, ''),
+		        p.cover_thumb_path, p.image_count,
 		        p.upload_mode, p.status, p.error_message, p.publish_state, p.publish_error,
 		        p.is_public, p.is_disabled, p.telegraph_urls, p.telegraph_paths,
 		        COALESCE(strftime('%Y-%m-%dT%H:%M:%SZ', p.published_at), ''),
@@ -282,7 +291,9 @@ func (r *Repository) GalleryDetail(ctx context.Context, id int64) (*GalleryDetai
 		        p.views_count, COALESCE(strftime('%Y-%m-%dT%H:%M:%SZ', p.views_updated_at), ''),
 		        p.pending_delete, COALESCE(p.cover_sort_order, 0)
 		 FROM posts p WHERE p.id = ?`, id,
-	).Scan(&detail.ID, &detail.Title, &detail.Description, &detail.AuthorName, &detail.CoverThumbPath,
+	).Scan(&detail.ID, &detail.Title, &detail.Description, &detail.AuthorName,
+		&detail.DownloadURL, &detail.ProcessMethod,
+		&detail.CoverThumbPath,
 		&detail.ImageCount, &detail.UploadMode, &detail.Status, &detail.ErrorMessage,
 		&detail.PublishState, &detail.PublishError, &public, &disabled, &urls, &paths,
 		&detail.PublishedAt, &detail.CreatedAt, &detail.UpdatedAt,

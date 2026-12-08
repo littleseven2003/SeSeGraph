@@ -22,6 +22,8 @@ test('清空草稿后没有可编辑内容', () => {
   assert.equal(hasDraft(), false)
   assert.deepEqual(draftSummary(), { count: 0, bytes: 0 })
   assert.equal(draftState.meta.title, '')
+  assert.equal(draftState.meta.downloadUrl, '')
+  assert.equal(draftState.meta.processMethod, '')
 })
 
 test('重新导入会丢掉已不存在的封面选择', () => {

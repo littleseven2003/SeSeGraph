@@ -74,10 +74,14 @@ var (
 
 // Post 是帖子元数据。
 type Post struct {
-	ID             int64
-	Title          string
-	Description    string
-	AuthorName     string
+	ID          int64
+	Title       string
+	Description string
+	AuthorName  string
+	// DownloadURL 是选填的下载链接，空串表示未填写。
+	DownloadURL string
+	// ProcessMethod 是选填的处理方式说明，空串表示未填写。
+	ProcessMethod  string
 	CoverThumbPath string
 	ImageCount     int
 	UploadMode     string
@@ -104,9 +108,12 @@ type PublishInfo struct {
 	Title       string
 	Description string
 	AuthorName  string
-	State       string
-	Images      []Image
-	Paths       []string
+	// DownloadURL 与 ProcessMethod 是发布时写入正文的选填元信息。
+	DownloadURL   string
+	ProcessMethod string
+	State         string
+	Images        []Image
+	Paths         []string
 	// CoverSortOrder 是封面来源序号，0 表示未选择封面。
 	CoverSortOrder int
 	// PathMode 是入队时冻结的链接生成方式，Slug 是随之冻结的随机短码。
@@ -363,6 +370,8 @@ type EditDraft struct {
 	Title          string
 	Description    string
 	AuthorName     string
+	DownloadURL    string
+	ProcessMethod  string
 	Tags           []string
 	Keys           []string
 	CoverSortOrder int
@@ -379,13 +388,15 @@ func (r *Repository) SaveEditDraft(ctx context.Context, draft EditDraft) error {
 		return errors.New("编码条目清单失败")
 	}
 	_, err = r.handle.ExecContext(ctx,
-		`INSERT INTO post_edit_drafts (post_id, title, description, author_name, tags_json, keys_json, cover_sort_order, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+		`INSERT INTO post_edit_drafts (post_id, title, description, author_name, download_url, process_method, tags_json, keys_json, cover_sort_order, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
 		 ON CONFLICT(post_id) DO UPDATE SET
 			title = excluded.title, description = excluded.description, author_name = excluded.author_name,
+			download_url = excluded.download_url, process_method = excluded.process_method,
 			tags_json = excluded.tags_json, keys_json = excluded.keys_json, cover_sort_order = excluded.cover_sort_order,
 			updated_at = CURRENT_TIMESTAMP`,
-		draft.PostID, draft.Title, draft.Description, draft.AuthorName, string(tagsJSON), string(keysJSON), draft.CoverSortOrder)
+		draft.PostID, draft.Title, draft.Description, draft.AuthorName, draft.DownloadURL, draft.ProcessMethod,
+		string(tagsJSON), string(keysJSON), draft.CoverSortOrder)
 	if err != nil {
 		return errors.New("保存待提交版本失败")
 	}
@@ -397,8 +408,9 @@ func (r *Repository) GetEditDraft(ctx context.Context, postID int64) (EditDraft,
 	var tagsJSON, keysJSON string
 	draft := EditDraft{PostID: postID}
 	err := r.handle.QueryRowContext(ctx,
-		`SELECT title, description, author_name, tags_json, keys_json, cover_sort_order FROM post_edit_drafts WHERE post_id = ?`,
-		postID).Scan(&draft.Title, &draft.Description, &draft.AuthorName, &tagsJSON, &keysJSON, &draft.CoverSortOrder)
+		`SELECT title, description, author_name, download_url, process_method, tags_json, keys_json, cover_sort_order FROM post_edit_drafts WHERE post_id = ?`,
+		postID).Scan(&draft.Title, &draft.Description, &draft.AuthorName, &draft.DownloadURL, &draft.ProcessMethod,
+		&tagsJSON, &keysJSON, &draft.CoverSortOrder)
 	if errors.Is(err, sql.ErrNoRows) {
 		return EditDraft{}, false, nil
 	}
@@ -515,11 +527,11 @@ func (r *Repository) ApplyEditDraft(ctx context.Context, postID int64) (ReorderR
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var title, description, author, tagsJSON, keysJSON string
+	var title, description, author, downloadURL, processMethod, tagsJSON, keysJSON string
 	var cover int
 	err = tx.QueryRowContext(ctx,
-		`SELECT title, description, author_name, tags_json, keys_json, cover_sort_order FROM post_edit_drafts WHERE post_id = ?`, postID).
-		Scan(&title, &description, &author, &tagsJSON, &keysJSON, &cover)
+		`SELECT title, description, author_name, download_url, process_method, tags_json, keys_json, cover_sort_order FROM post_edit_drafts WHERE post_id = ?`, postID).
+		Scan(&title, &description, &author, &downloadURL, &processMethod, &tagsJSON, &keysJSON, &cover)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, ErrNotFound
 	}
@@ -640,11 +652,12 @@ func (r *Repository) ApplyEditDraft(ctx context.Context, postID int64) (ReorderR
 	}
 	// 快照上一版元信息与版本：供「恢复上一版」切回旧版本时重编辑 Telegraph 页面。
 	// image_count 也一并记下：追加/删图后恢复必须把公开版张数改回去，否则列表与进度分母会错。
-	var prevTitle, prevDesc, prevAuthor, prevCoverThumb string
+	var prevTitle, prevDesc, prevAuthor, prevDownload, prevProcess, prevCoverThumb string
 	var prevCover, prevVersion, prevCount int
 	if err := tx.QueryRowContext(ctx,
-		`SELECT title, description, author_name, COALESCE(cover_sort_order, 0), COALESCE(public_version, 0), COALESCE(image_count, 0), COALESCE(cover_thumb_path, '') FROM posts WHERE id = ?`, postID).
-		Scan(&prevTitle, &prevDesc, &prevAuthor, &prevCover, &prevVersion, &prevCount, &prevCoverThumb); err != nil {
+		`SELECT title, description, author_name, COALESCE(download_url, ''), COALESCE(process_method, ''),
+		        COALESCE(cover_sort_order, 0), COALESCE(public_version, 0), COALESCE(image_count, 0), COALESCE(cover_thumb_path, '') FROM posts WHERE id = ?`, postID).
+		Scan(&prevTitle, &prevDesc, &prevAuthor, &prevDownload, &prevProcess, &prevCover, &prevVersion, &prevCount, &prevCoverThumb); err != nil {
 		return result, errors.New("读取上一版元信息失败")
 	}
 	prevTags := []string{}
@@ -664,15 +677,17 @@ func (r *Repository) ApplyEditDraft(ctx context.Context, postID int64) (ReorderR
 	tagRows.Close()
 	prevMeta, _ := json.Marshal(map[string]any{
 		"title": prevTitle, "description": prevDesc, "author_name": prevAuthor,
+		"download_url": prevDownload, "process_method": prevProcess,
 		"cover_sort_order": prevCover, "tags": prevTags, "image_count": prevCount,
 		"cover_thumb_path": prevCoverThumb,
 	})
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE posts SET title = ?, description = ?, author_name = ?, image_count = ?, cover_sort_order = ?,
+		`UPDATE posts SET title = ?, description = ?, author_name = ?, download_url = ?, process_method = ?,
+			image_count = ?, cover_sort_order = ?,
 			public_version = ?, draft_version = ?, upload_round = upload_round + 1,
 			publish_snapshot_meta = ?, publish_snapshot_version = ?,
 			updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-		title, description, author, len(keys), coverOrder, newVersion, newVersion,
+		title, description, author, downloadURL, processMethod, len(keys), coverOrder, newVersion, newVersion,
 		string(prevMeta), prevVersion, postID); err != nil {
 		return result, errors.New("切换公开版本失败")
 	}
@@ -704,7 +719,17 @@ func (r *Repository) ApplyEditDraft(ctx context.Context, postID int64) (ReorderR
 }
 
 // UpdateDraftMeta 在草稿（上传中）阶段写回元信息/画质/封面序号与标签，供「预建草稿后补全再提交」。
+// 下载链接与处理方式缺省保留原值；接口层显式提交时使用 UpdateDraftMetaFields。
 func (r *Repository) UpdateDraftMeta(ctx context.Context, postID int64, title, description, author, uploadMode string, tags []string, coverSortOrder int) error {
+	return r.updateDraftMeta(ctx, postID, title, description, author, nil, nil, uploadMode, tags, coverSortOrder)
+}
+
+// UpdateDraftMetaFields 与 UpdateDraftMeta 相同，但同时写入下载链接与处理方式。
+func (r *Repository) UpdateDraftMetaFields(ctx context.Context, postID int64, title, description, author, uploadMode, downloadURL, processMethod string, tags []string, coverSortOrder int) error {
+	return r.updateDraftMeta(ctx, postID, title, description, author, &downloadURL, &processMethod, uploadMode, tags, coverSortOrder)
+}
+
+func (r *Repository) updateDraftMeta(ctx context.Context, postID int64, title, description, author string, downloadURL, processMethod *string, uploadMode string, tags []string, coverSortOrder int) error {
 	tx, err := r.handle.BeginTx(ctx, nil)
 	if err != nil {
 		return errors.New("开启草稿更新事务失败")
@@ -725,8 +750,10 @@ func (r *Repository) UpdateDraftMeta(ctx context.Context, postID int64, title, d
 		return ErrNotUploading
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE posts SET title = ?, description = ?, author_name = ?, upload_mode = ?, cover_sort_order = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-		title, description, author, uploadMode, coverSortOrder, postID); err != nil {
+		`UPDATE posts SET title = ?, description = ?, author_name = ?,
+			download_url = COALESCE(?, download_url), process_method = COALESCE(?, process_method),
+			upload_mode = ?, cover_sort_order = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+		title, description, author, downloadURL, processMethod, uploadMode, coverSortOrder, postID); err != nil {
 		return errors.New("更新草稿元信息失败")
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM post_tags WHERE post_id = ?`, postID); err != nil {
@@ -775,10 +802,11 @@ func (r *Repository) Create(ctx context.Context, post Post) (int64, error) {
 
 	// 发布意图与链接口径一次写入：建任务成功后不会再出现「有意图、无冻结口径」的中间态。
 	result, err := tx.ExecContext(ctx,
-		`INSERT INTO posts (title, description, author_name, cover_thumb_path, image_count, upload_mode, status,
+		`INSERT INTO posts (title, description, author_name, download_url, process_method, cover_thumb_path, image_count, upload_mode, status,
 		                    compressed_count, publish_intent, publish_path_mode, publish_slug)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		post.Title, post.Description, post.AuthorName, post.CoverThumbPath, post.ImageCount, post.UploadMode, post.Status,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		post.Title, post.Description, post.AuthorName, post.DownloadURL, post.ProcessMethod,
+		post.CoverThumbPath, post.ImageCount, post.UploadMode, post.Status,
 		post.CompressedCount, post.PublishIntent, post.PublishPathMode, post.PublishSlug,
 	)
 	if err != nil {
@@ -812,10 +840,11 @@ func (r *Repository) CreateWithImages(ctx context.Context, post Post, keys []str
 	}
 	defer func() { _ = tx.Rollback() }()
 	result, err := tx.ExecContext(ctx,
-		`INSERT INTO posts (title, description, author_name, cover_thumb_path, image_count, upload_mode, status,
+		`INSERT INTO posts (title, description, author_name, download_url, process_method, cover_thumb_path, image_count, upload_mode, status,
 		                    compressed_count, publish_intent, publish_path_mode, publish_slug)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		post.Title, post.Description, post.AuthorName, post.CoverThumbPath, post.ImageCount, post.UploadMode, post.Status,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		post.Title, post.Description, post.AuthorName, post.DownloadURL, post.ProcessMethod,
+		post.CoverThumbPath, post.ImageCount, post.UploadMode, post.Status,
 		post.CompressedCount, post.PublishIntent, post.PublishPathMode, post.PublishSlug,
 	)
 	if err != nil {
@@ -1105,12 +1134,13 @@ func (r *Repository) Get(ctx context.Context, id int64) (*Post, error) {
 	post := &Post{ID: id}
 	var compressed sql.NullInt64
 	err := r.handle.QueryRowContext(ctx,
-		`SELECT title, description, author_name, cover_thumb_path, image_count, upload_mode, status,
+		`SELECT title, description, author_name, COALESCE(download_url, ''), COALESCE(process_method, ''),
+		        cover_thumb_path, image_count, upload_mode, status,
 		        COALESCE(control_state, 'running'), COALESCE(upload_round, 0), compressed_count,
 		        COALESCE(publish_intent, ''), COALESCE(error_message, ''), COALESCE(publish_error, '')
 		 FROM posts WHERE id = ?`, id,
-	).Scan(&post.Title, &post.Description, &post.AuthorName, &post.CoverThumbPath,
-		&post.ImageCount, &post.UploadMode, &post.Status, &post.ControlState, &post.UploadRound, &compressed,
+	).Scan(&post.Title, &post.Description, &post.AuthorName, &post.DownloadURL, &post.ProcessMethod,
+		&post.CoverThumbPath, &post.ImageCount, &post.UploadMode, &post.Status, &post.ControlState, &post.UploadRound, &compressed,
 		&post.PublishIntent, &post.ErrorMessage, &post.PublishError)
 	if compressed.Valid {
 		count := int(compressed.Int64)
@@ -1523,6 +1553,8 @@ func (r *Repository) RestorePublishVersion(ctx context.Context, postID int64) (b
 		Title          string   `json:"title"`
 		Description    string   `json:"description"`
 		AuthorName     string   `json:"author_name"`
+		DownloadURL    string   `json:"download_url"`
+		ProcessMethod  string   `json:"process_method"`
 		CoverSortOrder int      `json:"cover_sort_order"`
 		Tags           []string `json:"tags"`
 		ImageCount     int      `json:"image_count"`
@@ -1530,13 +1562,15 @@ func (r *Repository) RestorePublishVersion(ctx context.Context, postID int64) (b
 	}
 	_ = json.Unmarshal([]byte(metaJSON), &meta)
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE posts SET public_version = ?, title = ?, description = ?, author_name = ?, cover_sort_order = ?,
+		`UPDATE posts SET public_version = ?, title = ?, description = ?, author_name = ?,
+			download_url = ?, process_method = ?, cover_sort_order = ?,
 			image_count = CASE WHEN ? > 0 THEN ? ELSE image_count END,
 			cover_thumb_path = CASE WHEN ? <> '' THEN ? ELSE cover_thumb_path END,
 			telegraph_paths = CASE WHEN ? <> '' THEN ? ELSE telegraph_paths END,
 			telegraph_urls = CASE WHEN ? <> '' THEN ? ELSE telegraph_urls END,
 			updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-		snapVer, meta.Title, meta.Description, meta.AuthorName, meta.CoverSortOrder,
+		snapVer, meta.Title, meta.Description, meta.AuthorName,
+		meta.DownloadURL, meta.ProcessMethod, meta.CoverSortOrder,
 		meta.ImageCount, meta.ImageCount,
 		meta.CoverThumbPath, meta.CoverThumbPath,
 		snapPaths, snapPaths, snapUrls, snapUrls, postID); err != nil {
@@ -1631,8 +1665,15 @@ func (r *Repository) UpdateMetadata(ctx context.Context, postID int64, expectedS
 }
 
 // UpdateMetadataAndTags 在同一个短事务里更新元数据与标签。
-// tags 为空指针表示保留原标签，空切片表示清空；远端写入由调用方先完成。
+// tags 为空指针表示保留原标签，空切片表示清空；下载链接与处理方式保持原值。
+// 远端写入由调用方先完成。
 func (r *Repository) UpdateMetadataAndTags(ctx context.Context, postID int64, expectedState, title, description, authorName string, tags *[]string) error {
+	return r.UpdateMetadataAndTagsFields(ctx, postID, expectedState, title, description, authorName, tags, nil, nil)
+}
+
+// UpdateMetadataAndTagsFields 更新元数据与标签，并把下载链接和处理方式一起写入。
+// downloadURL 与 processMethod 为空指针表示保留原值；空串才是显式清空。
+func (r *Repository) UpdateMetadataAndTagsFields(ctx context.Context, postID int64, expectedState, title, description, authorName string, tags *[]string, downloadURL, processMethod *string) error {
 	tx, err := r.handle.BeginTx(ctx, nil)
 	if err != nil {
 		return errors.New("开启更新事务失败")
@@ -1642,11 +1683,13 @@ func (r *Repository) UpdateMetadataAndTags(ctx context.Context, postID int64, ex
 	// 写入时按读取到的状态再校验一次：读取后整次发布已完成或已入队都会失败，
 	// 避免远端与本地分别落到不同版本。失败帖还要求没有可复用的页面路径。
 	result, err := tx.ExecContext(ctx,
-		`UPDATE posts SET title = ?, description = ?, author_name = ?, updated_at = CURRENT_TIMESTAMP
+		`UPDATE posts SET title = ?, description = ?, author_name = ?,
+			download_url = COALESCE(?, download_url), process_method = COALESCE(?, process_method),
+			updated_at = CURRENT_TIMESTAMP
 		 WHERE id = ? AND pending_delete = 0 AND publish_state = ?
 		   AND (publish_state IN (?, ?)
 		        OR (publish_state = ? AND telegraph_paths IN ('[]', '')))`,
-		title, description, authorName, postID, expectedState,
+		title, description, authorName, downloadURL, processMethod, postID, expectedState,
 		PublishIdle, PublishPublished, PublishFailed)
 	if err != nil {
 		return errors.New("更新帖子失败")
@@ -1690,11 +1733,11 @@ func (r *Repository) PublishInfo(ctx context.Context, postID int64) (*PublishInf
 	info := &PublishInfo{PostID: postID}
 	var pathsJSON string
 	err := r.handle.QueryRowContext(ctx,
-		`SELECT title, description, author_name, publish_state, telegraph_paths,
-		        COALESCE(cover_sort_order, 0), publish_path_mode, publish_slug
+		`SELECT title, description, author_name, COALESCE(download_url, ''), COALESCE(process_method, ''),
+		        publish_state, telegraph_paths, COALESCE(cover_sort_order, 0), publish_path_mode, publish_slug
 		 FROM posts WHERE id = ?`, postID,
-	).Scan(&info.Title, &info.Description, &info.AuthorName, &info.State, &pathsJSON,
-		&info.CoverSortOrder, &info.PathMode, &info.Slug)
+	).Scan(&info.Title, &info.Description, &info.AuthorName, &info.DownloadURL, &info.ProcessMethod,
+		&info.State, &pathsJSON, &info.CoverSortOrder, &info.PathMode, &info.Slug)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

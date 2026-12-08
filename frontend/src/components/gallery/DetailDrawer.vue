@@ -74,7 +74,7 @@ const templateNotice = ref('')
 const editing = ref(false)
 const saving = ref(false)
 const editError = ref('')
-const draft = ref<MetadataDraft>({ title: '', description: '', authorName: '', tagsText: '' })
+const draft = ref<MetadataDraft>({ title: '', description: '', authorName: '', downloadUrl: '', processMethod: '', tagsText: '' })
 const toggling = ref(false)
 const confirmToggle = ref(false)
 const toggleError = ref('')
@@ -162,6 +162,9 @@ const previewValues = computed(() => ({
   tags: props.detail?.tags ?? [],
   // 预览在缺少发布日期时用示例日期，确保模板里的时间段可见。
   published_at: formatPublishedDate(props.detail?.published_at) || '2026-11-22',
+  // 预览在缺省时也给出示例，方便确认下载链接与处理方式占位符的位置。
+  download_url: props.detail?.download_url || 'https://pan.example.com/s/example',
+  process_method: props.detail?.process_method || '原图直出',
 }))
 
 // previewUrl 取当前预览项的小图；用 computed 而不是模板里直接读 Map，避免响应式差异。
@@ -197,6 +200,12 @@ const previewStyle = computed<Record<string, string>>(() => {
 function imageLink(image: { short_code: string; status: string }): string {
   if (props.detail === null) return ''
   return imageShareUrl(props.detail, image, publicBase.value)
+}
+
+// safeDownloadHref 只让浏览器可直接打开的安全 scheme 变成链接，其余仅展示与复制。
+function safeDownloadHref(value: string): string {
+  const trimmed = value.trim()
+  return /^(https?:\/\/|magnet:)/i.test(trimmed) ? trimmed : ''
 }
 
 const toneClass = computed(() => {
@@ -276,6 +285,8 @@ async function saveEdit(): Promise<void> {
       title: draft.value.title.trim(),
       description: draft.value.description,
       author_name: draft.value.authorName.trim(),
+      download_url: (draft.value.downloadUrl ?? '').trim(),
+      process_method: (draft.value.processMethod ?? '').trim(),
       tags: splitTags(draft.value.tagsText ?? ''),
     })
     editing.value = false
@@ -301,6 +312,8 @@ function copyShareText(): void {
     count: props.detail.images.length,
     tags: props.detail.tags,
     published_at: formatPublishedDate(props.detail.published_at),
+    download_url: props.detail.download_url,
+    process_method: props.detail.process_method,
   })
   void copy(text, '分享文案', 'share')
 }
@@ -874,6 +887,26 @@ watch(
               class="mt-1 h-11 w-full rounded-xl border border-line bg-canvas px-3 text-sm outline-none transition focus:border-brand focus:bg-surface"
             />
           </label>
+          <label class="block">
+            <span class="text-xs font-medium text-muted">下载链接</span>
+            <input
+              v-model="draft.downloadUrl"
+              type="text"
+              maxlength="2048"
+              placeholder="https://pan.example.com/s/abc 或 magnet:?xt=..."
+              class="mt-1 h-11 w-full rounded-xl border border-line bg-canvas px-3 text-sm outline-none transition focus:border-brand focus:bg-surface"
+            />
+          </label>
+          <label class="block">
+            <span class="text-xs font-medium text-muted">处理方式</span>
+            <input
+              v-model="draft.processMethod"
+              type="text"
+              maxlength="100"
+              placeholder="例如：原图直出 / 已压缩"
+              class="mt-1 h-11 w-full rounded-xl border border-line bg-canvas px-3 text-sm outline-none transition focus:border-brand focus:bg-surface"
+            />
+          </label>
 
           <p class="text-xs text-muted">
             已发布帖会先更新所有 Telegraph 页面，全部成功后才保存本地记录；分页数量会变化时会被拒绝。
@@ -1037,6 +1070,31 @@ watch(
             <div v-if="detail.author_name !== ''">
               <dt class="text-muted">作者</dt>
               <dd class="mt-0.5 font-medium">{{ detail.author_name }}</dd>
+            </div>
+            <div v-if="detail.process_method !== ''" class="min-w-0">
+              <dt class="text-muted">处理方式</dt>
+              <dd class="mt-0.5 font-medium [overflow-wrap:anywhere]">{{ detail.process_method }}</dd>
+            </div>
+            <div v-if="detail.download_url !== ''" class="col-span-2 min-w-0">
+              <dt class="text-muted">下载链接</dt>
+              <dd class="mt-0.5 flex min-w-0 items-start gap-2 font-medium">
+                <a
+                  v-if="safeDownloadHref(detail.download_url) !== ''"
+                  :href="safeDownloadHref(detail.download_url)"
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  class="min-w-0 flex-1 break-all text-brand-strong hover:underline"
+                  >{{ detail.download_url }}</a
+                >
+                <span v-else class="min-w-0 flex-1 break-all">{{ detail.download_url }}</span>
+                <button
+                  type="button"
+                  class="h-8 shrink-0 rounded border border-line px-2 text-xs text-muted transition hover:bg-canvas"
+                  @click="copy(detail.download_url, '下载链接', 'download')"
+                >
+                  {{ copiedAction === 'download' ? '已复制' : '复制' }}
+                </button>
+              </dd>
             </div>
           </dl>
 

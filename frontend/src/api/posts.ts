@@ -5,6 +5,10 @@ export interface CreatePostPayload {
   title: string
   description: string
   author_name: string
+  /** 选填下载链接，空串表示不填写。 */
+  download_url: string
+  /** 选填处理方式，空串表示不填写。 */
+  process_method: string
   upload_mode: 'photo' | 'document'
   image_count: number
   cover_thumbnail: string
@@ -182,6 +186,10 @@ export async function updateDraftMeta(postId: number, payload: {
   title: string
   description: string
   author_name: string
+  /** 省略时保留服务端原值。 */
+  download_url?: string
+  /** 省略时保留服务端原值。 */
+  process_method?: string
   upload_mode: string
   tags: string[]
   cover_sort_order: number
@@ -199,6 +207,8 @@ export interface EditDraftPayload {
   title: string
   description: string
   author_name: string
+  download_url: string
+  process_method: string
   tags: string[]
   keys: string[]
   cover_sort_order: number

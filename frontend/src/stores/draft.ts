@@ -19,6 +19,10 @@ export interface DraftMeta {
   title: string
   description: string
   authorName: string
+  /** downloadUrl 是选填的下载链接，提交时序列化为 download_url。 */
+  downloadUrl: string
+  /** processMethod 是选填的处理方式说明，提交时序列化为 process_method。 */
+  processMethod: string
   uploadMode: 'photo' | 'document'
   /** autoCompress 沿用工作台的自动压缩选择：关闭时草稿直提不得压缩。 */
   autoCompress: boolean
@@ -42,6 +46,8 @@ function emptyMeta(): DraftMeta {
     title: '',
     description: '',
     authorName: '',
+    downloadUrl: '',
+    processMethod: '',
     uploadMode: 'photo',
     autoCompress: true,
     publishIntent: '',

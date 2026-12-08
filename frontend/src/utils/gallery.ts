@@ -26,6 +26,8 @@ export const SHARE_PLACEHOLDERS = [
   '{{published_at}}',
   '{{url}}',
   '{{count}}',
+  '{{download_url}}',
+  '{{process_method}}',
 ] as const
 
 /** 状态文案与语气。 */
@@ -106,10 +108,14 @@ export interface ShareValues {
   count: number
   tags: string[]
   published_at?: string
+  /** 选填下载链接，空串时相关整行会按空段规则省略。 */
+  download_url?: string
+  /** 选填处理方式，空串时相关整行会按空段规则省略。 */
+  process_method?: string
 }
 
 /** 单个占位符的匹配规则；未识别的占位符保持原样。 */
-const SHARE_TOKEN_PATTERN = /\{\{(title|description|url|count|tags|published_at)\}\}/g
+const SHARE_TOKEN_PATTERN = /\{\{(title|description|url|count|tags|published_at|download_url|process_method)\}\}/g
 
 /**
  * renderShareText 单次替换占位符并收拢空段：
@@ -123,6 +129,8 @@ export function renderShareText(template: string, values: ShareValues): string {
     count: String(values.count),
     tags: values.tags.map((tag) => '#' + tag).join('、'),
     published_at: values.published_at ?? '',
+    download_url: values.download_url ?? '',
+    process_method: values.process_method ?? '',
   }
 
   const kept: string[] = []
@@ -409,12 +417,16 @@ export interface MetadataDraft {
   title: string
   description: string
   authorName: string
+  /** 选填下载链接，空串表示不填写。 */
+  downloadUrl?: string
+  /** 选填处理方式，空串表示不填写。 */
+  processMethod?: string
   /** 逗号分隔的标签文本，提交时拆成数组；旧调用方可以不带。 */
   tagsText?: string
 }
 
 /** METADATA_LIMITS 与后端校验保持一致。 */
-export const METADATA_LIMITS = { title: 200, description: 5000, author: 100 } as const
+export const METADATA_LIMITS = { title: 200, description: 5000, author: 100, downloadUrl: 2048, processMethod: 100 } as const
 
 /** countRunes 按字符数统计，避免中文被当成两个长度。 */
 function countRunes(value: string): number {
@@ -426,12 +438,16 @@ export function metadataFromDetail(detail: {
   title: string
   description: string
   author_name: string
+  download_url?: string
+  process_method?: string
   tags?: string[]
 }): MetadataDraft {
   return {
     title: detail.title,
     description: detail.description,
     authorName: detail.author_name,
+    downloadUrl: detail.download_url ?? '',
+    processMethod: detail.process_method ?? '',
     tagsText: (detail.tags ?? []).join('，'),
   }
 }
@@ -446,6 +462,27 @@ export function validateMetadata(draft: MetadataDraft): string {
   if (countRunes(title) > METADATA_LIMITS.title) return '标题不超过 200 字'
   if (countRunes(draft.description) > METADATA_LIMITS.description) return '说明不超过 5000 字'
   if (countRunes(draft.authorName.trim()) > METADATA_LIMITS.author) return '作者名不超过 100 字'
+  const processMethod = (draft.processMethod ?? '').trim()
+  if (processMethod.includes('\n') || processMethod.includes('\r')) return '处理方式只能是单行文本'
+  if (countRunes(processMethod) > METADATA_LIMITS.processMethod) return '处理方式不超过 100 字'
+  return downloadURLProblem(draft.downloadUrl ?? '')
+}
+
+/** 下载链接的轻量前端校验；后端仍会做最终校验。 */
+export function downloadURLProblem(raw: string): string {
+  const value = raw.trim()
+  if (value === '') return ''
+  if (countRunes(value) > METADATA_LIMITS.downloadUrl) return '下载链接不超过 2048 字'
+  if (/[\s\u0000-\u001f\u007f]/.test(value)) return '下载链接只能是单行且不含空白'
+  const match = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(value)
+  if (match === null) return '下载链接需要以 http、https 或 magnet 等协议开头'
+  const scheme = (match[1] ?? '').toLowerCase()
+  if (['javascript', 'data', 'file', 'vbscript', 'about', 'blob', 'chrome', 'chrome-extension', 'jar'].includes(scheme)) {
+    return '下载链接的协议不受支持'
+  }
+  if ((scheme === 'http' || scheme === 'https') && !/^https?:\/\/[^/?#]+/i.test(value)) {
+    return '下载链接缺少有效域名'
+  }
   return ''
 }
 

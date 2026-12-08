@@ -490,3 +490,100 @@ func TestUpdatePostTagsSemantics(t *testing.T) {
 		t.Errorf("清空后标签表 = %+v / %v，期望为空", counts, err)
 	}
 }
+
+// findHref 在正文节点里找指定链接，找不到返回空串。
+func findHref(nodes []telegraph.Node) string {
+	for _, node := range nodes {
+		if node.Tag == "a" && node.Attrs != nil && node.Attrs["href"] != "" {
+			return node.Attrs["href"]
+		}
+		for _, child := range node.Children {
+			if nested, ok := child.(telegraph.Node); ok {
+				if href := findHref([]telegraph.Node{nested}); href != "" {
+					return href
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// TestUpdatePostMetaFieldsPreservesOmitted 验证旧请求只带标题/说明时不会抹掉已有链接与处理方式。
+func TestUpdatePostMetaFieldsPreservesOmitted(t *testing.T) {
+	env, _ := newEditEnv(t)
+	cookie := env.setup(t)
+	postID := publishedPost(t, env)
+	ctx := context.Background()
+	if err := env.posts.UpdateMetadataAndTagsFields(ctx, postID, posts.PublishPublished,
+		"旧标题", "旧说明", "", nil, ptr("https://pan.example.com/s/abc"), ptr("原图直出")); err != nil {
+		t.Fatalf("写入元信息失败: %v", err)
+	}
+
+	rec := env.do(t, http.MethodPut, "/api/posts/"+formatID(postID), updateBody("新标题", "新说明", ""), cookie)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("状态码 = %d，期望 200，响应: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		DownloadURL   string `json:"download_url"`
+		ProcessMethod string `json:"process_method"`
+	}
+	if err := decodeJSON(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("响应不是合法 JSON: %v", err)
+	}
+	if body.DownloadURL != "https://pan.example.com/s/abc" || body.ProcessMethod != "原图直出" {
+		t.Errorf("省略字段后响应 = %+v，期望保留旧值", body)
+	}
+	detail, err := env.posts.GalleryDetail(ctx, postID)
+	if err != nil {
+		t.Fatalf("读取详情失败: %v", err)
+	}
+	if detail.DownloadURL != "https://pan.example.com/s/abc" || detail.ProcessMethod != "原图直出" {
+		t.Errorf("省略字段后本地 = %+v，期望保留旧值", detail)
+	}
+}
+
+// TestUpdatePostMetaFieldsWritesAndRendersLink 验证显式提交会更新本地并在远端正文生成可点击链接。
+func TestUpdatePostMetaFieldsWritesAndRendersLink(t *testing.T) {
+	env, pages := newEditEnv(t)
+	cookie := env.setup(t)
+	postID := publishedPost(t, env)
+
+	body := `{"title":"新标题","description":"新说明","author_name":"","download_url":"magnet:?xt=urn:btih:abc","process_method":"压缩包"}`
+	rec := env.do(t, http.MethodPut, "/api/posts/"+formatID(postID), body, cookie)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("状态码 = %d，期望 200，响应: %s", rec.Code, rec.Body.String())
+	}
+	_, edits := pages.snapshot()
+	if len(edits) != 1 {
+		t.Fatalf("远端编辑次数 = %d，期望 1", len(edits))
+	}
+	if href := findHref(edits[0].Content); href != "magnet:?xt=urn:btih:abc" {
+		t.Errorf("正文链接 href = %q，期望磁力链接", href)
+	}
+	detail, err := env.posts.GalleryDetail(context.Background(), postID)
+	if err != nil {
+		t.Fatalf("读取详情失败: %v", err)
+	}
+	if detail.DownloadURL != "magnet:?xt=urn:btih:abc" || detail.ProcessMethod != "压缩包" {
+		t.Errorf("本地字段 = %+v", detail)
+	}
+}
+
+// TestUpdatePostRejectsUnsafeMetaFields 验证已发布编辑同样拒绝脚本协议。
+func TestUpdatePostRejectsUnsafeMetaFields(t *testing.T) {
+	env, pages := newEditEnv(t)
+	cookie := env.setup(t)
+	postID := publishedPost(t, env)
+
+	body := `{"title":"标题","description":"说明","author_name":"","download_url":"javascript:alert(1)"}`
+	rec := env.do(t, http.MethodPut, "/api/posts/"+formatID(postID), body, cookie)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("状态码 = %d，期望 400，响应: %s", rec.Code, rec.Body.String())
+	}
+	if paths, _ := pages.snapshot(); len(paths) != 0 {
+		t.Errorf("校验失败不应改远端，实际 %v", paths)
+	}
+}
+
+// ptr 返回字符串指针，供可选字段测试使用。
+func ptr(value string) *string { return &value }

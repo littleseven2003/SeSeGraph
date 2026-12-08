@@ -2,6 +2,7 @@ package publisher
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"io"
 	"log"
@@ -85,6 +86,7 @@ func (f *fakePages) clearFailure() {
 // publishEnv 准备数据库、仓储与已完成的帖子。
 type publishEnv struct {
 	repo   *posts.Repository
+	handle *sql.DB
 	pub    *Publisher
 	pages  *fakePages
 	postID int64
@@ -150,7 +152,7 @@ func newPublishEnv(t *testing.T, images int, description string) *publishEnv {
 	if err != nil {
 		t.Fatalf("创建发布器失败: %v", err)
 	}
-	return &publishEnv{repo: repo, pub: pub, pages: pages, postID: postID}
+	return &publishEnv{repo: repo, handle: handle, pub: pub, pages: pages, postID: postID}
 }
 
 func (e *publishEnv) publishedInfo(t *testing.T, postID int64) *posts.PublishInfo {
@@ -444,5 +446,73 @@ func TestPublisherPausesBetweenPages(t *testing.T) {
 	}
 	if info.Paths[0] != firstPath {
 		t.Errorf("恢复后首条路径变化: %s -> %s", firstPath, info.Paths[0])
+	}
+}
+
+// TestBuildBodyWithMetaAddsMetaArea 验证非空处理方式与下载链接进入正文元信息区域。
+func TestBuildBodyWithMetaAddsMetaArea(t *testing.T) {
+	nodes := buildBodyWithMeta("https://images.example.com", "说明", "https://pan.example.com/s/abc", "原图直出",
+		[]posts.Image{{SortOrder: 1, ShortCode: "img12345", MimeType: "image/jpeg"}})
+	if len(nodes) != 4 {
+		t.Fatalf("节点数 = %d，期望 4", len(nodes))
+	}
+	if !containsText(nodes, "处理方式：原图直出") {
+		t.Error("缺少处理方式段落")
+	}
+	href := findHrefIn(nodes)
+	if href != "https://pan.example.com/s/abc" {
+		t.Errorf("下载链接 href = %q", href)
+	}
+}
+
+// TestBuildBodyWithMetaHidesUnsafeHref 验证脚本协议不会变成可点击链接。
+func TestBuildBodyWithMetaHidesUnsafeHref(t *testing.T) {
+	nodes := buildBodyWithMeta("https://images.example.com", "", "javascript:alert(1)", "",
+		[]posts.Image{{SortOrder: 1, ShortCode: "img12345", MimeType: "image/jpeg"}})
+	if href := findHrefIn(nodes); href != "" {
+		t.Errorf("不安全 scheme 不应生成链接，实际 href = %q", href)
+	}
+	if !containsText(nodes, "javascript:alert(1)") {
+		t.Error("不安全链接应以纯文本保留说明")
+	}
+}
+
+// findHrefIn 递归查找正文里的第一个链接地址。
+func findHrefIn(nodes []telegraph.Node) string {
+	for _, node := range nodes {
+		if node.Tag == "a" && node.Attrs != nil && node.Attrs["href"] != "" {
+			return node.Attrs["href"]
+		}
+		for _, child := range node.Children {
+			if nested, ok := child.(telegraph.Node); ok {
+				if href := findHrefIn([]telegraph.Node{nested}); href != "" {
+					return href
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// TestPublisherWritesMetaFieldsToBody 验证发布时从库里读到字段并写入首屏正文。
+func TestPublisherWritesMetaFieldsToBody(t *testing.T) {
+	env := newPublishEnv(t, 1, "说明")
+	if _, err := env.handle.ExecContext(context.Background(),
+		`UPDATE posts SET download_url = ?, process_method = ? WHERE id = ?`,
+		"https://pan.example.com/s/abc", "原图直出", env.postID); err != nil {
+		t.Fatalf("写入元信息失败: %v", err)
+	}
+	if _, err := env.pub.ProcessOnce(context.Background()); err != nil {
+		t.Fatalf("发布失败: %v", err)
+	}
+	if len(env.pages.created) != 1 {
+		t.Fatalf("创建页数 = %d，期望 1", len(env.pages.created))
+	}
+	content := env.pages.created[0].Content
+	if !containsText(content, "处理方式：原图直出") {
+		t.Error("正文缺少处理方式")
+	}
+	if href := findHrefIn(content); href != "https://pan.example.com/s/abc" {
+		t.Errorf("正文下载链接 href = %q", href)
 	}
 }

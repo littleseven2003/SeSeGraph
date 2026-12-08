@@ -35,7 +35,10 @@ type createPostRequest struct {
 	Title       string `json:"title"`
 	Description string `json:"description"`
 	AuthorName  string `json:"author_name"`
-	UploadMode  string `json:"upload_mode"`
+	// DownloadURL 与 ProcessMethod 是选填元信息，缺省为空串。
+	DownloadURL   string `json:"download_url"`
+	ProcessMethod string `json:"process_method"`
+	UploadMode    string `json:"upload_mode"`
 	// CoverSortOrder 是封面来源序号，与缩略图一起提交。
 	CoverSortOrder int `json:"cover_sort_order"`
 	ImageCount     int `json:"image_count"`
@@ -201,6 +204,16 @@ func createPostHandler(deps Deps) gin.HandlerFunc {
 			c.JSON(http.StatusBadRequest, gin.H{"error": tagErr})
 			return
 		}
+		downloadURL, problem := normalizeDownloadURL(req.DownloadURL)
+		if problem != "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": problem})
+			return
+		}
+		processMethod, problem := normalizeProcessMethod(req.ProcessMethod)
+		if problem != "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": problem})
+			return
+		}
 
 		cover, decodeErr := decodeCover(req.CoverThumbnail)
 		if decodeErr != nil {
@@ -247,6 +260,8 @@ func createPostHandler(deps Deps) gin.HandlerFunc {
 			Title:           title,
 			Description:     req.Description,
 			AuthorName:      strings.TrimSpace(req.AuthorName),
+			DownloadURL:     downloadURL,
+			ProcessMethod:   processMethod,
 			ImageCount:      req.ImageCount,
 			UploadMode:      mode,
 			Status:          posts.StatusUploading,
@@ -287,6 +302,10 @@ func createPostHandler(deps Deps) gin.HandlerFunc {
 		c.JSON(http.StatusCreated, gin.H{
 			"id":               id,
 			"title":            title,
+			"description":      req.Description,
+			"author_name":      strings.TrimSpace(req.AuthorName),
+			"download_url":     downloadURL,
+			"process_method":   processMethod,
 			"tags":             tags,
 			"status":           posts.StatusUploading,
 			"image_count":      req.ImageCount,
@@ -407,6 +426,7 @@ func editDraftHandler(deps Deps) gin.HandlerFunc {
 		}
 		c.JSON(http.StatusOK, gin.H{
 			"title": draft.Title, "description": draft.Description, "author_name": draft.AuthorName,
+			"download_url": draft.DownloadURL, "process_method": draft.ProcessMethod,
 			"tags": draft.Tags, "keys": draft.Keys, "cover_sort_order": draft.CoverSortOrder,
 		})
 	}
@@ -425,6 +445,8 @@ func saveEditDraftHandler(deps Deps) gin.HandlerFunc {
 			Title          string   `json:"title"`
 			Description    string   `json:"description"`
 			AuthorName     string   `json:"author_name"`
+			DownloadURL    *string  `json:"download_url"`
+			ProcessMethod  *string  `json:"process_method"`
 			Tags           []string `json:"tags"`
 			Keys           []string `json:"keys"`
 			CoverSortOrder int      `json:"cover_sort_order"`
@@ -437,9 +459,28 @@ func saveEditDraftHandler(deps Deps) gin.HandlerFunc {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "条目数量超过上限"})
 			return
 		}
+		// 既有待提交版本优先沿用；还没有时回落到帖子的当前元信息，避免局部提交抹掉旧值。
+		currentDownload, currentProcess := "", ""
+		if existing, found, draftErr := deps.Posts.GetEditDraft(c.Request.Context(), postID); draftErr == nil && found {
+			currentDownload, currentProcess = existing.DownloadURL, existing.ProcessMethod
+		} else if draftErr != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "读取待提交版本失败"})
+			return
+		} else if post, postErr := deps.Posts.Get(c.Request.Context(), postID); postErr == nil {
+			currentDownload, currentProcess = post.DownloadURL, post.ProcessMethod
+		} else if !errors.Is(postErr, posts.ErrNotFound) {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "读取帖子失败"})
+			return
+		}
+		downloadURL, processMethod, problem := resolveMetaPatch(req.DownloadURL, req.ProcessMethod, currentDownload, currentProcess)
+		if problem != "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": problem})
+			return
+		}
 		draft := posts.EditDraft{
 			PostID: postID, Title: strings.TrimSpace(req.Title), Description: req.Description,
-			AuthorName: strings.TrimSpace(req.AuthorName), Tags: req.Tags, Keys: req.Keys, CoverSortOrder: req.CoverSortOrder,
+			AuthorName: strings.TrimSpace(req.AuthorName), DownloadURL: downloadURL, ProcessMethod: processMethod,
+			Tags: req.Tags, Keys: req.Keys, CoverSortOrder: req.CoverSortOrder,
 		}
 		if err := deps.Posts.SaveEditDraft(c.Request.Context(), draft); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "保存待提交版本失败"})
@@ -554,6 +595,8 @@ func updateDraftMetaHandler(deps Deps) gin.HandlerFunc {
 			Title          string   `json:"title"`
 			Description    string   `json:"description"`
 			AuthorName     string   `json:"author_name"`
+			DownloadURL    *string  `json:"download_url"`
+			ProcessMethod  *string  `json:"process_method"`
 			UploadMode     string   `json:"upload_mode"`
 			Tags           []string `json:"tags"`
 			CoverSortOrder int      `json:"cover_sort_order"`
@@ -582,7 +625,21 @@ func updateDraftMetaHandler(deps Deps) gin.HandlerFunc {
 			c.JSON(http.StatusBadRequest, gin.H{"error": tagErr})
 			return
 		}
-		if err := deps.Posts.UpdateDraftMeta(c.Request.Context(), postID, title, req.Description, strings.TrimSpace(req.AuthorName), mode, tags, req.CoverSortOrder); err != nil {
+		current, postErr := deps.Posts.Get(c.Request.Context(), postID)
+		switch {
+		case errors.Is(postErr, posts.ErrNotFound):
+			c.JSON(http.StatusNotFound, gin.H{"error": "帖子不存在"})
+			return
+		case postErr != nil:
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "读取帖子失败"})
+			return
+		}
+		downloadURL, processMethod, problem := resolveMetaPatch(req.DownloadURL, req.ProcessMethod, current.DownloadURL, current.ProcessMethod)
+		if problem != "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": problem})
+			return
+		}
+		if err := deps.Posts.UpdateDraftMetaFields(c.Request.Context(), postID, title, req.Description, strings.TrimSpace(req.AuthorName), mode, downloadURL, processMethod, tags, req.CoverSortOrder); err != nil {
 			switch {
 			case errors.Is(err, posts.ErrNotFound):
 				c.JSON(http.StatusNotFound, gin.H{"error": "帖子不存在"})
@@ -593,7 +650,7 @@ func updateDraftMetaHandler(deps Deps) gin.HandlerFunc {
 			}
 			return
 		}
-				// 草稿阶段一并写回实际封面图（不只字段），避免提交后封面缺失。
+		// 草稿阶段一并写回实际封面图（不只字段），避免提交后封面缺失。
 		if len(cover) > 0 && req.CoverSortOrder > 0 {
 			coverPath, saveErr := posts.SaveCover(deps.DataDir, postID, cover)
 			if saveErr != nil {

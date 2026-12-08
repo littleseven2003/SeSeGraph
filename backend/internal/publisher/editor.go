@@ -28,6 +28,9 @@ type Metadata struct {
 	Title       string
 	Description string
 	AuthorName  string
+	// DownloadURL 与 ProcessMethod 为空指针时沿用帖子原值，空串表示显式清空。
+	DownloadURL   *string
+	ProcessMethod *string
 	// Tags 为空指针时保留原标签，空切片表示清空。
 	Tags *[]string
 }
@@ -148,7 +151,7 @@ func (e *Editor) ChangeCover(ctx context.Context, postID int64, sortOrder int, t
 		return err
 	}
 
-	pages, err := telegraph.Paginate(buildBody(e.publicURL, info.Description, orderForPublish(info.Images, sortOrder)))
+	pages, err := telegraph.Paginate(buildBodyWithMeta(e.publicURL, info.Description, info.DownloadURL, info.ProcessMethod, orderForPublish(info.Images, sortOrder)))
 	if err != nil {
 		return err
 	}
@@ -205,6 +208,14 @@ func (e *Editor) Update(ctx context.Context, postID int64, meta Metadata) error 
 	if err != nil {
 		return err
 	}
+	// 省略的选填字段沿用帖子原值，避免只改标题的提交把旧链接抹掉。
+	downloadURL, processMethod := info.DownloadURL, info.ProcessMethod
+	if meta.DownloadURL != nil {
+		downloadURL = *meta.DownloadURL
+	}
+	if meta.ProcessMethod != nil {
+		processMethod = *meta.ProcessMethod
+	}
 	switch {
 	case info.State == posts.PublishPublished && len(info.Paths) > 0:
 		// 已发布且有远端页面：走下面的逐页编辑。
@@ -212,7 +223,8 @@ func (e *Editor) Update(ctx context.Context, postID int64, meta Metadata) error 
 		info.State == posts.PublishFailed && len(info.Paths) == 0,
 		info.State == posts.PublishPublished && len(info.Paths) == 0:
 		// 没有可复用的远端页面，只改本地记录。
-		return e.repo.UpdateMetadataAndTags(ctx, postID, info.State, meta.Title, meta.Description, meta.AuthorName, meta.Tags)
+		return e.repo.UpdateMetadataAndTagsFields(ctx, postID, info.State, meta.Title, meta.Description,
+			meta.AuthorName, meta.Tags, &downloadURL, &processMethod)
 	default:
 		// 待发布、发布中，或已有页面路径的失败帖：发布器可能已读走旧元数据。
 		return ErrPublishInProgress
@@ -227,7 +239,7 @@ func (e *Editor) Update(ctx context.Context, postID int64, meta Metadata) error 
 	}
 
 	// 沿用发布时的正文结构，只替换说明与作者；封面仍前置在首图。
-	pages, err := telegraph.Paginate(buildBody(e.publicURL, meta.Description, orderForPublish(info.Images, info.CoverSortOrder)))
+	pages, err := telegraph.Paginate(buildBodyWithMeta(e.publicURL, meta.Description, downloadURL, processMethod, orderForPublish(info.Images, info.CoverSortOrder)))
 	if err != nil {
 		return err
 	}
@@ -255,7 +267,8 @@ func (e *Editor) Update(ctx context.Context, postID int64, meta Metadata) error 
 		}
 	}
 
-	return e.repo.UpdateMetadataAndTags(ctx, postID, info.State, meta.Title, meta.Description, meta.AuthorName, meta.Tags)
+	return e.repo.UpdateMetadataAndTagsFields(ctx, postID, info.State, meta.Title, meta.Description,
+		meta.AuthorName, meta.Tags, &downloadURL, &processMethod)
 }
 
 // Republish 把当前版本重新同步到 Telegraph：保留首页路径，逐页编辑现有页面，
@@ -286,7 +299,7 @@ func (e *Editor) Republish(ctx context.Context, postID int64) error {
 	if err != nil {
 		return err
 	}
-	pages, err := telegraph.Paginate(buildBody(e.publicURL, info.Description, orderForPublish(info.Images, info.CoverSortOrder)))
+	pages, err := telegraph.Paginate(buildBodyWithMeta(e.publicURL, info.Description, info.DownloadURL, info.ProcessMethod, orderForPublish(info.Images, info.CoverSortOrder)))
 	if err != nil {
 		return err
 	}
@@ -406,7 +419,7 @@ func (e *Editor) RestorePublish(ctx context.Context, postID int64) error {
 	if err != nil {
 		return err
 	}
-	pages, err := telegraph.Paginate(buildBody(e.publicURL, info.Description, orderForPublish(info.Images, info.CoverSortOrder)))
+	pages, err := telegraph.Paginate(buildBodyWithMeta(e.publicURL, info.Description, info.DownloadURL, info.ProcessMethod, orderForPublish(info.Images, info.CoverSortOrder)))
 	if err != nil {
 		return err
 	}

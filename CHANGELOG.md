@@ -2,6 +2,22 @@
 
 本文件记录本项目各版本的变更，格式参考 Keep a Changelog，版本号遵循 SemVer 2.0.0。
 
+## [v2.1.0] - 2026-12-08
+
+功能更新 2.1.0：图集元信息新增「下载链接」与「处理方式」。
+
+### 新增
+
+- 元信息扩展：在数据库（`posts` 与 `post_edit_drafts` 幂等迁移）、后端 API（建帖、草稿元信息、编辑草稿、详情与更新）与前端全链路中新增选填字段 `download_url`（下载链接）与 `process_method`（处理方式）。
+- 工作台与包内解析：`MetaPanel` 新增「下载链接」与「处理方式」单行输入框；`parseMetaText` 键值匹配支持识别中英文常见别名并预填。
+- 详情抽屉与 Telegraph 同步：`DetailDrawer` 与 `PostDetailView` 展示非空处理方式与可点击/复制的下载链接，并支持在线编辑；发布与更新 Telegraph 页面时同步写入这两个元信息字段。
+- 分享文案模板：支持 `{download_url}` 与 `{process_method}` 占位符，设置页「默认分享文案」支持插入占位符与预览，详情页支持一键复制及单次微调。
+
+### 测试
+
+- 后端：`CGO_ENABLED=0 go vet ./...` 与 `CGO_ENABLED=0 go test ./...` 全量通过，新增迁移 `migrate_v23_test.go`、元信息校验与 Telegraph/Publisher 单元测试。
+- 前端：`pnpm test`（442 项）、`pnpm exec vue-tsc --noEmit` 与 `make build` 全量通过。
+
 ## [v2.0.0] - 2026-12-07
 
 正式版 2.0.0：图集工作台、Telegram 图床与 Telegraph 发布链路整体升级。

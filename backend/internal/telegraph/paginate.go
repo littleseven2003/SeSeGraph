@@ -3,6 +3,8 @@ package telegraph
 import (
 	"encoding/json"
 	"errors"
+	"net/url"
+	"strings"
 )
 
 const (
@@ -90,6 +92,27 @@ func Paginate(body []Node) ([]PageBody, error) {
 // Link 构造站内链接节点。
 func Link(href, label string) Node {
 	return Node{Tag: "a", Attrs: map[string]string{"href": href}, Children: []any{label}}
+}
+
+// SafeHref 判断外链能否直接渲染成可点击链接：只允许 http、https 与 magnet。
+// 旧数据里可能存有不受支持的 scheme，发布前必须再收口一次，避免生成可执行链接。
+func SafeHref(raw string) bool {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return false
+	}
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Scheme == "" {
+		return false
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+		return parsed.Host != ""
+	case "magnet":
+		return true
+	default:
+		return false
+	}
 }
 
 // NavNodes 生成页面导航节点：首页只有下一页，末页只有上一页，中间双向互链。

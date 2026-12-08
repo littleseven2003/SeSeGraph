@@ -15,6 +15,10 @@ export interface GalleryItem {
   disabled: boolean
   tags: string[]
   telegraph_urls: string[]
+  /** 选填下载链接，空串表示未填写。 */
+  download_url: string
+  /** 选填处理方式，空串表示未填写。 */
+  process_method: string
   published_at: string
   created_at: string
   updated_at: string
@@ -86,6 +90,10 @@ export interface PostMetadata {
   title: string
   description: string
   author_name: string
+  /** 省略保留原值，空串清空。 */
+  download_url?: string
+  /** 省略保留原值，空串清空。 */
+  process_method?: string
   /** 省略保留原标签，空数组清空。 */
   tags?: string[]
 }

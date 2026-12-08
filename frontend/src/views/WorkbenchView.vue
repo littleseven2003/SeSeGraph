@@ -163,7 +163,7 @@ const coverBytes = ref(0)
 const resumeUnsafe = ref(false)
 // uploadAbort 结束本轮在途上传：暂停或停止任务时立即取消。
 let uploadAbort: AbortController | null = null
-const draft = ref<PostMeta>({ title: '', description: '', tags: [], author: '' })
+const draft = ref<PostMeta>({ title: '', description: '', tags: [], author: '', downloadUrl: '', processMethod: '' })
 const postId = ref(0)
 const phase = ref<Phase>('idle')
 const statuses = ref<Record<number, UploadStatus>>({})
@@ -199,7 +199,7 @@ const editDetail = ref<PostDetail | null>(null)
 const editLoading = ref(false)
 const editPublished = computed(() => editDetail.value?.publish_state === 'published')
 // editInitial 记录进入编辑时的元信息与清单，用于「未改动直接返回 / 有改动先确认」。
-const editInitial = ref<{ keys: string[]; title: string; description: string; author: string; tags: string[]; coverId: string } | null>(null)
+const editInitial = ref<{ keys: string[]; title: string; description: string; author: string; downloadUrl: string; processMethod: string; tags: string[]; coverId: string } | null>(null)
 // editMissing 表示待提交版本里有条目缺少本地原件（刷新后无法补传）。
 const editMissing = ref(false)
 
@@ -471,7 +471,7 @@ function resetForRoute(): void {
   compressDone.value = null
   metaText.value = ''
   metaSource.value = ''
-  draft.value = { title: '', description: '', tags: [], author: '' }
+  draft.value = { title: '', description: '', tags: [], author: '', downloadUrl: '', processMethod: '' }
   message.value = ''
   modeTouched = false
   // 编辑原图集与导入闸门的状态不带到下一条路由。
@@ -1704,7 +1704,7 @@ function clearAll(): void {
   invalidateCover()
   metaText.value = ''
   metaSource.value = ''
-  draft.value = { title: '', description: '', tags: [], author: '' }
+  draft.value = { title: '', description: '', tags: [], author: '', downloadUrl: '', processMethod: '' }
   compressDone.value = null
   // 先按当前任务编号清掉它自己的槽位，再放开引用；新草稿没有编号就不动存储。
   resetProgress(snapshot.value?.postId ?? (postId.value > 0 ? postId.value : undefined))
@@ -1752,6 +1752,8 @@ async function ensureTask(intent: 'auto' | 'manual', routeRound = initSeq): Prom
     title: draft.value.title.trim(),
     description: draft.value.description,
     author_name: draft.value.author.trim(),
+    download_url: draft.value.downloadUrl.trim(),
+    process_method: draft.value.processMethod.trim(),
     upload_mode: mode.value,
     image_count: tiles.value.length,
     cover_thumbnail: coverReady ? coverDataUrl.value : '',
@@ -2063,6 +2065,8 @@ interface EditCurrent {
   title: string
   description: string
   author: string
+  downloadUrl: string
+  processMethod: string
   tags: string[]
   coverId: string
 }
@@ -2073,6 +2077,8 @@ function editCurrent(): EditCurrent {
     title: draft.value.title.trim(),
     description: draft.value.description.trim(),
     author: draft.value.author.trim(),
+    downloadUrl: draft.value.downloadUrl.trim(),
+    processMethod: draft.value.processMethod.trim(),
     tags: draft.value.tags,
     coverId: coverId.value,
   }
@@ -2092,6 +2098,8 @@ function hasEditChanges(): boolean {
     now.title !== initial.title ||
     now.description !== initial.description ||
     now.author !== initial.author ||
+    now.downloadUrl !== initial.downloadUrl ||
+    now.processMethod !== initial.processMethod ||
     now.tags.join('\u0000') !== initial.tags.join('\u0000') ||
     now.coverId !== initial.coverId
   )
@@ -2169,6 +2177,8 @@ async function loadEditRoute(target: number, seq: number): Promise<void> {
       title: detail.title,
       description: detail.description,
       author_name: detail.author_name,
+      download_url: detail.download_url,
+      process_method: detail.process_method,
       tags: detail.tags,
       cover_sort_order: detail.cover_sort_order,
     }
@@ -2177,6 +2187,8 @@ async function loadEditRoute(target: number, seq: number): Promise<void> {
       description: meta.description,
       tags: [...(meta.tags ?? [])],
       author: meta.author_name,
+      downloadUrl: meta.download_url ?? '',
+      processMethod: meta.process_method ?? '',
     }
     const coverOrder = meta.cover_sort_order > 0 ? meta.cover_sort_order : detail.cover_sort_order
     applyTiles(next)
@@ -2386,6 +2398,8 @@ async function submitEdit(): Promise<void> {
         title: draft.value.title.trim(),
         description: draft.value.description,
         author_name: draft.value.author.trim(),
+        download_url: draft.value.downloadUrl.trim(),
+        process_method: draft.value.processMethod.trim(),
         upload_mode: mode.value,
         tags: draft.value.tags,
         cover_sort_order: coverOrder,
@@ -2416,6 +2430,8 @@ async function submitEdit(): Promise<void> {
         title: draft.value.title.trim(),
         description: draft.value.description,
         author_name: draft.value.author.trim(),
+        download_url: draft.value.downloadUrl.trim(),
+        process_method: draft.value.processMethod.trim(),
         tags: draft.value.tags,
         keys,
         cover_sort_order: coverOrder,

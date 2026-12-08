@@ -18,6 +18,9 @@ type updatePostRequest struct {
 	Title       string `json:"title"`
 	Description string `json:"description"`
 	AuthorName  string `json:"author_name"`
+	// DownloadURL 与 ProcessMethod 省略时保留原值，空串表示清空。
+	DownloadURL   *string `json:"download_url"`
+	ProcessMethod *string `json:"process_method"`
 	// Tags 省略时保留原标签，空数组表示清空。
 	Tags *[]string `json:"tags"`
 }
@@ -66,12 +69,31 @@ func updatePostHandler(deps Deps) gin.HandlerFunc {
 			}
 			tags = &normalized
 		}
+		// 先校验选填字段；nil 表示保留原值，交给编辑器按当前记录补全。
+		if req.DownloadURL != nil {
+			value, problem := normalizeDownloadURL(*req.DownloadURL)
+			if problem != "" {
+				c.JSON(http.StatusBadRequest, gin.H{"error": problem})
+				return
+			}
+			req.DownloadURL = &value
+		}
+		if req.ProcessMethod != nil {
+			value, problem := normalizeProcessMethod(*req.ProcessMethod)
+			if problem != "" {
+				c.JSON(http.StatusBadRequest, gin.H{"error": problem})
+				return
+			}
+			req.ProcessMethod = &value
+		}
 
 		err := deps.Editor.Update(c.Request.Context(), postID, publisher.Metadata{
-			Title:       title,
-			Description: req.Description,
-			AuthorName:  strings.TrimSpace(req.AuthorName),
-			Tags:        tags,
+			Title:         title,
+			Description:   req.Description,
+			AuthorName:    strings.TrimSpace(req.AuthorName),
+			DownloadURL:   req.DownloadURL,
+			ProcessMethod: req.ProcessMethod,
+			Tags:          tags,
 		})
 		switch {
 		case err == nil:
@@ -104,11 +126,18 @@ func updatePostHandler(deps Deps) gin.HandlerFunc {
 			return
 		}
 
+		// 远端与本地都成功后读回落库结果，省略的选填字段也能返回真实旧值。
+		downloadURL, processMethod := "", ""
+		if stored, getErr := deps.Posts.Get(c.Request.Context(), postID); getErr == nil {
+			downloadURL, processMethod = stored.DownloadURL, stored.ProcessMethod
+		}
 		c.JSON(http.StatusOK, gin.H{
-			"id":          postID,
-			"title":       title,
-			"description": req.Description,
-			"author_name": strings.TrimSpace(req.AuthorName),
+			"id":             postID,
+			"title":          title,
+			"description":    req.Description,
+			"author_name":    strings.TrimSpace(req.AuthorName),
+			"download_url":   downloadURL,
+			"process_method": processMethod,
 		})
 	}
 }

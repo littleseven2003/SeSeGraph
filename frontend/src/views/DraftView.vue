@@ -36,12 +36,16 @@ const meta = computed<PostMeta>({
     description: draftState.meta.description,
     tags: splitTags(draftState.meta.tags),
     author: draftState.meta.authorName,
+    downloadUrl: draftState.meta.downloadUrl,
+    processMethod: draftState.meta.processMethod,
   }),
   set: (value) => {
     draftState.meta.title = value.title
     draftState.meta.description = value.description
     draftState.meta.tags = value.tags.join(',')
     draftState.meta.authorName = value.author
+    draftState.meta.downloadUrl = value.downloadUrl
+    draftState.meta.processMethod = value.processMethod
   },
 })
 
@@ -239,6 +243,8 @@ async function publish(): Promise<void> {
         title: draftState.meta.title.trim(),
         description: draftState.meta.description,
         author_name: draftState.meta.authorName.trim(),
+        download_url: draftState.meta.downloadUrl.trim(),
+        process_method: draftState.meta.processMethod.trim(),
         upload_mode: draftState.meta.uploadMode,
         image_count: draftState.images.length,
         item_keys: draftState.images.map((image) => image.key),
@@ -258,6 +264,8 @@ async function publish(): Promise<void> {
       title: draftState.meta.title.trim(),
       description: draftState.meta.description,
       author_name: draftState.meta.authorName.trim(),
+      download_url: draftState.meta.downloadUrl.trim(),
+      process_method: draftState.meta.processMethod.trim(),
       upload_mode: draftState.meta.uploadMode,
       tags: splitTags(draftState.meta.tags),
       cover_sort_order: coverIndex.value + 1,

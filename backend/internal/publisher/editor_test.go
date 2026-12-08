@@ -354,3 +354,84 @@ func (f *failAfterPages) EditPage(ctx context.Context, path string, request tele
 	}
 	return f.inner.EditPage(ctx, path, request)
 }
+
+// metaPtr 返回可选字段的指针。
+func metaPtr(value string) *string { return &value }
+
+// TestEditorUpdatesMetaFields 验证显式提交会同步正文与本地记录。
+func TestEditorUpdatesMetaFields(t *testing.T) {
+	env, editor := newEditorEnv(t, 1, "初始说明")
+	env.pages.resetCounts()
+	err := editor.Update(context.Background(), 1, Metadata{
+		Title:         "新标题",
+		Description:   "新说明",
+		DownloadURL:   metaPtr("https://pan.example.com/s/abc"),
+		ProcessMethod: metaPtr("原图直出"),
+	})
+	if err != nil {
+		t.Fatalf("更新失败: %v", err)
+	}
+	_, edits := env.pages.counts()
+	if edits != 1 {
+		t.Fatalf("编辑次数 = %d，期望 1", edits)
+	}
+	env.pages.mu.Lock()
+	edited := append([]telegraph.PageRequest{}, env.pages.edited...)
+	env.pages.mu.Unlock()
+	if !containsText(edited[0].Content, "处理方式：原图直出") {
+		t.Error("正文缺少处理方式")
+	}
+	if href := findHrefIn(edited[0].Content); href != "https://pan.example.com/s/abc" {
+		t.Errorf("正文链接 href = %q", href)
+	}
+	info := env.publishedInfo(t, 1)
+	if info.DownloadURL != "https://pan.example.com/s/abc" || info.ProcessMethod != "原图直出" {
+		t.Errorf("本地字段 = %q/%q", info.DownloadURL, info.ProcessMethod)
+	}
+}
+
+// TestEditorPreservesOmittedMetaFields 验证未带字段的更新沿用旧值。
+func TestEditorPreservesOmittedMetaFields(t *testing.T) {
+	env, editor := newEditorEnv(t, 1, "初始说明")
+	ctx := context.Background()
+	if err := editor.Update(ctx, 1, Metadata{
+		Title: "第一版", Description: "说明",
+		DownloadURL: metaPtr("magnet:?xt=urn:btih:abc"), ProcessMethod: metaPtr("压缩包"),
+	}); err != nil {
+		t.Fatalf("首次更新失败: %v", err)
+	}
+	if err := editor.Update(ctx, 1, Metadata{Title: "第二版", Description: "说明"}); err != nil {
+		t.Fatalf("第二次更新失败: %v", err)
+	}
+	info := env.publishedInfo(t, 1)
+	if info.DownloadURL != "magnet:?xt=urn:btih:abc" || info.ProcessMethod != "压缩包" {
+		t.Errorf("省略字段后 = %q/%q，期望保留旧值", info.DownloadURL, info.ProcessMethod)
+	}
+}
+
+// TestEditorKeepsMetaFieldsWhenRemoteFails 验证远端失败时本地旧字段保持不变。
+func TestEditorKeepsMetaFieldsWhenRemoteFails(t *testing.T) {
+	env, editor := newEditorEnv(t, 1, "初始说明")
+	ctx := context.Background()
+	if err := editor.Update(ctx, 1, Metadata{
+		Title: "旧标题", Description: "初始说明",
+		DownloadURL: metaPtr("https://old.example.com/1"), ProcessMethod: metaPtr("旧处理"),
+	}); err != nil {
+		t.Fatalf("写入旧值失败: %v", err)
+	}
+	env.pages.resetCounts()
+	env.pages.mu.Lock()
+	env.pages.failEditAt = 1
+	env.pages.mu.Unlock()
+	err := editor.Update(ctx, 1, Metadata{
+		Title: "新标题", Description: "新说明",
+		DownloadURL: metaPtr("https://new.example.com/2"), ProcessMethod: metaPtr("新处理"),
+	})
+	if !errors.Is(err, telegraph.ErrUpstream) {
+		t.Fatalf("错误 = %v，期望 ErrUpstream", err)
+	}
+	info := env.publishedInfo(t, 1)
+	if info.Title != "旧标题" || info.DownloadURL != "https://old.example.com/1" || info.ProcessMethod != "旧处理" {
+		t.Errorf("远端失败后本地被改动: %q/%q/%q", info.Title, info.DownloadURL, info.ProcessMethod)
+	}
+}
